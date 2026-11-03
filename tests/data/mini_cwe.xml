@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Weakness_Catalog xmlns="http://cwe.mitre.org/cwe-7" Name="CWE" Version="mini">
+ <Weaknesses>
+  <Weakness ID="120" Name="Buffer Copy without Checking Size of Input" Status="Draft">
+   <Description>The product copies an input buffer to an output buffer without verifying that the size of the input is less than the size of the output.</Description>
+   <Demonstrative_Examples>
+    <Demonstrative_Example>
+     <Intro_Text>The following code copies a string into a fixed buffer.</Intro_Text>
+     <Example_Code Nature="bad" Language="C">void f(char *s){ char buf[8]; strcpy(buf, s); }</Example_Code>
+     <Example_Code Nature="good" Language="C">void f(char *s){ char buf[8]; strncpy(buf, s, 7); }</Example_Code>
+    </Demonstrative_Example>
+   </Demonstrative_Examples>
+   <Observed_Examples>
+    <Observed_Example><Reference>CVE-2000-0001</Reference><Description>x</Description></Observed_Example>
+   </Observed_Examples>
+  </Weakness>
+  <Weakness ID="999" Name="Old thing" Status="Deprecated"><Description>gone</Description></Weakness>
+ </Weaknesses>
+</Weakness_Catalog>

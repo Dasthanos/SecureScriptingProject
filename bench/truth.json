@@ -1,0 +1,14 @@
+{"vulnerable": [
+  {"file": "vuln.c", "function": "copy_name", "cwe": "CWE-120"},
+  {"file": "vuln.c", "function": "log_message", "cwe": "CWE-134"},
+  {"file": "vuln.c", "function": "read_packet", "cwe": "CWE-787"},
+  {"file": "vuln.c", "function": "cleanup", "cwe": "CWE-415"},
+  {"file": "vuln.py", "function": "get_user", "cwe": "CWE-89"},
+  {"file": "vuln.py", "function": "ping", "cwe": "CWE-78"},
+  {"file": "vuln.py", "function": "load_session", "cwe": "CWE-502"},
+  {"file": "vuln.py", "function": "read_file", "cwe": "CWE-22"}],
+ "safe": [
+  {"file": "vuln.c", "function": "copy_name_safe"},
+  {"file": "vuln.c", "function": "read_packet_safe"},
+  {"file": "vuln.py", "function": "get_user_safe"},
+  {"file": "vuln.py", "function": "ping_safe"}]}
