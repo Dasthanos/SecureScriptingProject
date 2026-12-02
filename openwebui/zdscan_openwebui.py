@@ -8,7 +8,7 @@ description: Offline vulnerability scanner for pasted code and scripts. Local Ol
 # Open WebUI "Pipe" Function. Import it in Admin Panel -> Functions -> Import.
 #
 # GENERATED FILE (tools/build_owui.py). The template runs directly from the repository (it imports ../zdscan and reads ../rag).
-# tools/build_owui.py turns it into the single self-contained file dist/zdscan_openwebui.py
+# tools/build_owui.py turns it into the single self-contained file openwebui/zdscan_openwebui.py
 # by filling _MODULES (engine source code, as readable strings) and _KB_GZ_B64 (the RAG
 # knowledge base, gzip+base64). Only the Python standard library and pydantic (which Open
 # WebUI already ships) are used. The only network destination is the configured Ollama URL.
