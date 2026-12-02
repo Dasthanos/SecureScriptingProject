@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+"""Cleanup tool."""
+import os
+os.system("rm -rf /tmp/" + input("dir? "))
