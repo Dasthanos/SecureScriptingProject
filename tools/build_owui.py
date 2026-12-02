@@ -48,7 +48,7 @@ def build_pipe():
         p = os.path.join(ROOT, "rag", n)
         if os.path.exists(p):
             with open(p, "rb") as f:
-                data = f.read()
+                data = f.read().replace(b"\r\n", b"\n")    # same bytes on Windows (CRLF checkout) and Linux
             kb += data if data.endswith(b"\n") else data + b"\n"
     b64 = base64.b64encode(gzip.compress(kb, 9, mtime=0)).decode()
     kb_block = "_KB_GZ_B64 = (\n" + "\n".join(f'    "{b64[i:i + 100]}"' for i in range(0, len(b64), 100)) + "\n)"

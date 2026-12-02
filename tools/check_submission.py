@@ -23,6 +23,13 @@ def main():
     for p in REQUIRED:
         if not os.path.exists(os.path.join(ROOT, p)):
             problems.append(f"missing file: {p}")
+        else:
+            tracked = subprocess.run(["git", "ls-files", "--error-unmatch", p], cwd=ROOT, capture_output=True)
+            ignored = subprocess.run(["git", "check-ignore", "-q", p], cwd=ROOT, capture_output=True)
+            if ignored.returncode == 0:
+                problems.append(f"{p} is ignored by .gitignore, so it would never reach GitHub")
+            elif tracked.returncode != 0:
+                problems.append(f"{p} is not committed yet (git add {p})")
     for p in ("README.md", "LICENSE"):
         path = os.path.join(ROOT, p)
         if os.path.exists(path):

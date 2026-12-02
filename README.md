@@ -1,12 +1,12 @@
 # zdscan: Offline Agentic AI + RAG Vulnerability Scanner
 
-**Secure Coding Project · Group [GROUP NUMBER]**
+**Group 4**
 
-| # | Member | Student ID | Main contribution |
+| # | Member | Course | Main contribution |
 |---|---|---|---|
-| 1 | [MEMBER 1 FULL NAME] | [STUDENT ID] | [e.g. agent, prompts, Open WebUI Function] |
-| 2 | [MEMBER 2 FULL NAME] | [STUDENT ID] | [e.g. code splitter, deterministic rules] |
-| 3 | [MEMBER 3 FULL NAME] | [STUDENT ID] | [e.g. knowledge base, retrieval, benchmark] |
+| 1 | Zeynep Yamaç | Secure Coding | First version of zdscan: local-LLM scanner pipeline, function splitter and risk ranking, BM25 RAG with the MITRE CWE knowledge base and CVE case studies, benchmark and demo |
+| 2 | Dafina Peci | Secure Coding | Extended the scanner: script-language support, deterministic rules, prompt-injection protection, fix suggestions, Open WebUI Function, mistake-shape knowledge cards, agent steps (profile, critic, fix), zero-day benchmark |
+| 3 | Dastan Talantbekov | Scripting Languages | Finishing touches: `rag.zip` packaging, tutorial, README, MIT license, submission checks |
 
 zdscan inspects code and scripts, detects security vulnerabilities (including **zero-day bugs that match
 no known signature**), explains the risk and suggests a secure fix. It runs **100 % offline on CPU** with a
@@ -124,7 +124,7 @@ python tools/check_submission.py             # before submitting: placeholders f
 ## License
 
 This project is released under the **MIT License**; see [LICENSE](LICENSE).
-Copyright (c) 2026 Group [GROUP NUMBER].
+Copyright (c) 2026 Group 4: Zeynep Yamaç, Dafina Peci, Dastan Talantbekov.
 
 Third-party content: `rag/kb.jsonl` contains descriptions and examples from the MITRE **CWE** list
 (© The MITRE Corporation, used under the CWE Terms of Use). CVE identifiers refer to the public CVE list.
