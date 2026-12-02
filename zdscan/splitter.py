@@ -1,36 +1,99 @@
 """Fonksiyon bolucu + risk siralayici (Kisi 2). Saf Python, harici kutuphane yok.
 
-Siralama sadece SIRAYI belirler; hicbir fonksiyon elenmez.
+Kurallar (P0):
+  - Hicbir girdi "0 parca" ile sonuclanmaz: bilinmeyen dil -> satir pencereleri.
+  - Fonksiyon disindaki (top-level) kod da taranir: script'lerin cogu boyledir.
+  - Uzun fonksiyonlar kesilmez, ortusen pencerelere bolunur.
+  - Siralama sadece SIRAYI belirler; hicbir parca elenmez.
 """
 import os
 import re
 from .schema import Candidate
 
-EXT_LANG = {".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp",
-            ".java": "java", ".js": "javascript", ".mjs": "javascript", ".ts": "javascript",
-            ".php": "php", ".go": "go", ".rs": "rust", ".cs": "csharp", ".py": "python"}
+EXT_LANG = {
+    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
+    ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".swift": "swift",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+    ".ts": "javascript", ".tsx": "javascript",
+    ".php": "php", ".phtml": "php", ".go": "go", ".rs": "rust", ".cs": "csharp", ".py": "python", ".pyw": "python",
+    ".sh": "shell", ".bash": "shell", ".zsh": "shell", ".ksh": "shell", ".dash": "shell",
+    ".ps1": "powershell", ".psm1": "powershell", ".psd1": "powershell",
+    ".bat": "batch", ".cmd": "batch",
+    ".pl": "perl", ".pm": "perl", ".cgi": "perl", ".rb": "ruby", ".lua": "lua",
+    ".sql": "sql", ".vbs": "vbscript",
+}
+NAME_LANG = {"dockerfile": "dockerfile", "makefile": "makefile", "jenkinsfile": "groovy"}
+SHEBANG_LANG = [("python", "python"), ("bash", "shell"), ("zsh", "shell"), ("ksh", "shell"),
+                ("dash", "shell"), ("/sh", "shell"), (" sh", "shell"), ("perl", "perl"),
+                ("ruby", "ruby"), ("node", "javascript"), ("php", "php"), ("pwsh", "powershell"),
+                ("powershell", "powershell"), ("lua", "lua")]
+BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip", ".gz", ".tar", ".7z", ".exe",
+              ".dll", ".so", ".o", ".a", ".class", ".jar", ".pyc", ".whl", ".bin", ".woff", ".woff2"}
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv", "out", "build", "dist"}
 KEYWORDS = {"if", "for", "while", "switch", "catch", "else", "do", "try", "synchronized",
             "foreach", "elseif", "using", "lock", "fixed", "with", "return", "sizeof", "defined"}
+BRACE_LANGS = {"c", "cpp", "java", "javascript", "php", "go", "rust", "csharp", "kotlin",
+               "scala", "swift", "shell", "powershell", "perl", "groovy"}
+HASH_COMMENT = {"python", "php", "shell", "powershell", "perl", "ruby", "makefile", "dockerfile"}
 MAX_FILE_BYTES = 1_500_000
-CHUNK_LINES = 60
+WIN_LINES = 80          # pencere boyu (satir)
+WIN_OVERLAP = 15
+WIN_CHARS = 6000        # pencere boyu (karakter) - kucuk model + 8k baglam icin
 
 
-def detect_lang(path):
-    return EXT_LANG.get(os.path.splitext(path)[1].lower())
+# ---------------------------------------------------------------- dil tespiti
+def _shebang_lang(first_line):
+    if not first_line.startswith("#!"):
+        return None
+    low = first_line.lower()
+    for key, lang in SHEBANG_LANG:
+        if key in low:
+            return lang
+    return "shell"
+
+
+def _head(path, n=4096):
+    try:
+        with open(path, "rb") as f:
+            return f.read(n)
+    except OSError:
+        return b""
+
+
+def is_text(path):
+    head = _head(path)
+    return b"\x00" not in head
+
+
+def detect_lang(path, text=None, fallback=None):
+    """Uzanti -> dosya adi -> shebang -> fallback (tek dosya verildiyse 'text')."""
+    base = os.path.basename(path).lower()
+    ext = os.path.splitext(base)[1]
+    if ext in EXT_LANG:
+        return EXT_LANG[ext]
+    if base in NAME_LANG:
+        return NAME_LANG[base]
+    if text is None:
+        text = _head(path, 256).decode("utf-8", "ignore")
+    lang = _shebang_lang(text.split("\n", 1)[0].strip())
+    return lang or fallback
 
 
 def iter_files(root):
+    """-> (yol, dil). Klasorde: bilinen uzanti ya da shebang. Tek dosyada: metinse her zaman."""
     if os.path.isfile(root):
-        if detect_lang(root):
-            yield root
+        if os.path.splitext(root)[1].lower() not in BINARY_EXT and is_text(root):
+            yield root, detect_lang(root, fallback="text")
         return
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
         for f in sorted(files):
             p = os.path.join(d, f)
-            if detect_lang(p) and os.path.getsize(p) <= MAX_FILE_BYTES:
-                yield p
+            if os.path.splitext(f)[1].lower() in BINARY_EXT or os.path.getsize(p) > MAX_FILE_BYTES:
+                continue
+            lang = detect_lang(p)
+            if lang and is_text(p):
+                yield p, lang
 
 
 # ---------------------------------------------------------------- maskeleme
@@ -38,6 +101,7 @@ def mask(src, lang):
     """Yorum ve string icerigini bosluga cevirir (uzunluk ve satir sonlari korunur)."""
     out = list(src)
     n = len(src)
+    hash_word_start = lang in ("shell", "powershell", "perl", "ruby", "makefile", "dockerfile")
 
     def blank(a, b):
         for k in range(a, b):
@@ -55,34 +119,43 @@ def mask(src, lang):
             blank(i, j)
             i = j
             continue
-        if c == "#" and lang in ("python", "php"):
+        if lang == "powershell" and c == "<" and nxt == "#":
+            j = src.find("#>", i + 2)
+            j = n if j < 0 else j + 2
+            blank(i, j)
+            i = j
+            continue
+        if c == "#" and lang in HASH_COMMENT:
+            # shell/perl: $# ${#x} yorum degil -> sadece kelime basindaki # yorumdur
+            if not hash_word_start or i == 0 or src[i - 1] in " \t\n;":
+                j = src.find("\n", i)
+                j = n if j < 0 else j
+                blank(i, j)
+                i = j
+                continue
+        if lang not in ("python",) and lang not in ("shell", "powershell", "perl", "ruby") \
+                and c == "/" and nxt == "/":
             j = src.find("\n", i)
             j = n if j < 0 else j
             blank(i, j)
             i = j
             continue
-        if lang != "python" and c == "/" and nxt == "/":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-            continue
-        if lang != "python" and c == "/" and nxt == "*":
+        if lang not in ("python", "shell", "powershell", "perl", "ruby") and c == "/" and nxt == "*":
             j = src.find("*/", i + 2)
             j = n if j < 0 else j + 2
             blank(i, j)
             i = j
             continue
         if c in "\"'`":
-            multiline = c == "`"
+            multiline = c == "`" and lang == "javascript"
             j = i + 1
             while j < n and src[j] != c and (src[j] != "\n" or multiline):
-                j += 2 if src[j] == "\\" else 1
+                j += 2 if (src[j] == "\\" and not (lang == "shell" and c == "'")) else 1
             if j < n and src[j] == c:
                 blank(i + 1, j)
                 i = j + 1
             else:
-                i += 1          # kapanmayan tirnak (Rust lifetime vb.) -> yoksay
+                i += 1          # kapanmayan tirnak (Rust lifetime, "don't" vb.) -> yoksay
             continue
         i += 1
     return "".join(out)
@@ -96,18 +169,33 @@ _GENERIC = re.compile(
 _ARROW = re.compile(r"([A-Za-z_$][\w$]*)\s*[:=]\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*$", re.S)
 _GO = re.compile(r"\bfunc\s*(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(")
 _RUST = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
+_SPECIFIC = {
+    "shell": re.compile(r"(?:^|\n)\s*(?:function\s+([\w.:-]+)\s*(?:\(\s*\))?|([\w.:-]+)\s*\(\s*\))\s*$"),
+    "powershell": re.compile(r"(?:^|\n)\s*(?:function|filter|workflow)\s+([\w.:-]+)\s*(?:\([^)]*\))?\s*$", re.I),
+    "perl": re.compile(r"(?:^|\n)\s*sub\s+([\w:]+)\s*(?:\([^)]*\))?\s*$"),
+}
+_KW_FUN = {"kotlin": re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\("),
+           "swift": re.compile(r"\bfunc\s+([A-Za-z_]\w*)"),
+           "scala": re.compile(r"\bdef\s+([A-Za-z_]\w*)")}
 
 
 def header_name(h, lang):
     h = h.strip()[-600:]
     if not h:
         return None
+    if lang in _SPECIFIC:
+        m = _SPECIFIC[lang].search(h)
+        return next((g for g in m.groups() if g), None) if m else None
     if lang == "go":
         m = _GO.search(h)
         return m.group(1) if m else None
     if lang == "rust":
         m = _RUST.search(h)
         return m.group(1) if m else None
+    if lang in _KW_FUN:
+        m = _KW_FUN[lang].search(h)
+        if m:
+            return m.group(1)
     if re.search(r"\bnew\s+[\w.<>]+\s*\([^)]*\)\s*$", h):      # anonim sinif
         return None
     if lang == "javascript":
@@ -155,6 +243,15 @@ def split_braces(src, lang):
                         off += len(line) + 1
                     else:
                         break
+                if lang in _SPECIFIC:            # baslik satirinin kendisinden basla
+                    pos, starts, hl = hs, [], header.split("\n")
+                    for line in hl:
+                        starts.append(pos)
+                        pos += len(line) + 1
+                    for idx in range(len(hl) - 1, -1, -1):
+                        if name in hl[idx]:
+                            off = starts[idx]
+                            break
                 off = min(off, i)
                 out.append((name, off, j + 1))
                 i = j + 1
@@ -205,14 +302,86 @@ def split_python(src):
     return out
 
 
+# ---------------------------------------------------------------- fonksiyon disi kod
+_TRIVIAL = re.compile(
+    r"^\s*(?:$|[{}()\[\];,]+$|#!|#include\b|#pragma\b|#if|#endif|#else|#define\s+\w+\s*$|"
+    r"import\b|from\s+[\w.]+\s+import\b|package\b|using\s+[\w.]+;|namespace\b|use\s+[\w:\\]+;|"
+    r"require(_once)?\b.*;$|<\?php\s*$|\?>\s*$|@echo\s+off\s*$|"
+    r"(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+|static\s+|export\s+|sealed\s+|partial\s+)*"
+    r"(?:class|interface|enum|struct|record|object|trait|module|impl)\b[^=;]*\{?\s*$)", re.I)
+_COMMENT_LINE = re.compile(r"^\s*(?:#|//|/\*|\*|--|REM\b|::|'|<#|#>|\")", re.I)
+
+
+def _meaningful(raw, masked, lang):
+    """Yorum/bos/import/sinif basligi disinda bir sey iceren satir mi?"""
+    if lang in ("batch", "sql", "vbscript", "lua", "text", "ruby") and _COMMENT_LINE.match(raw):
+        return False
+    s = masked.strip()
+    if not s or s.startswith("#!"):
+        return False
+    return not _TRIVIAL.match(masked)
+
+
+def top_level_blocks(src, lang, spans):
+    """Fonksiyonlarin kapsamadigi, anlamli kod iceren ardisik satir bloklari."""
+    lines = src.split("\n")
+    mlines = mask(src, lang).split("\n")
+    covered = [False] * (len(lines) + 2)
+    for _, a, b in spans:
+        for k in range(a, b + 1):
+            if k < len(covered):
+                covered[k] = True
+    blocks, start = [], None
+    for ln in range(1, len(lines) + 1):
+        if not covered[ln]:
+            if start is None:
+                start = ln
+        elif start is not None:
+            blocks.append((start, ln - 1))
+            start = None
+    if start is not None:
+        blocks.append((start, len(lines)))
+    out = []
+    for a, b in blocks:
+        if any(_meaningful(lines[k - 1], mlines[k - 1], lang) for k in range(a, b + 1)):
+            while a < b and not lines[a - 1].strip():      # bas/son bos satirlari kirp
+                a += 1
+            while b > a and not lines[b - 1].strip():
+                b -= 1
+            out.append(("<top-level>", a, b))
+    return out
+
+
 def split_source(src, lang):
-    """-> [(isim, baslangic_satiri, bitis_satiri)]; fonksiyon bulunmazsa 60 satirlik parcalar."""
-    spans = split_python(src) if lang == "python" else split_braces(src, lang)
-    if not spans and src.strip():
-        total = src.count("\n") + 1
-        spans = [(f"<chunk@{a}>", a, min(a + CHUNK_LINES - 1, total))
-                 for a in range(1, total + 1, CHUNK_LINES)]
-    return spans
+    """-> [(isim, baslangic_satiri, bitis_satiri)]: fonksiyonlar + fonksiyon disi bloklar.
+    Fonksiyon bulunamayan dillerde (ruby, lua, batch, text...) tum dosya <top-level> olur."""
+    if lang == "python":
+        spans = split_python(src)
+    elif lang in BRACE_LANGS:
+        spans = split_braces(src, lang)
+    else:
+        spans = []
+    if not src.strip():
+        return []
+    return sorted(spans + top_level_blocks(src, lang, spans), key=lambda s: s[1])
+
+
+def windows(a, b, lines):
+    """[a,b] araligini WIN_LINES / WIN_CHARS sinirli, ortusen pencerelere bol."""
+    if b - a + 1 <= WIN_LINES and sum(len(l) + 1 for l in lines[a - 1:b]) <= WIN_CHARS:
+        return [(a, b)]
+    out, s = [], a
+    while s <= b:
+        e, size = s, 0
+        while e <= b and e - s < WIN_LINES and size + len(lines[e - 1]) + 1 <= WIN_CHARS:
+            size += len(lines[e - 1]) + 1
+            e += 1
+        e = max(e - 1, s)                     # en az 1 satir (cok uzun tek satir)
+        out.append((s, e))
+        if e >= b:
+            break
+        s = max(e - WIN_OVERLAP + 1, s + 1)
+    return out
 
 
 # ---------------------------------------------------------------- risk siralama
@@ -224,6 +393,7 @@ SINKS = [
     ("format string", r"\b(printf|syslog)\s*\(\s*[A-Za-z_]\w*\s*\)|\bfprintf\s*\([^,]+,\s*[A-Za-z_]\w*\s*\)", 5),
     ("malloc", r"\b(malloc|calloc|realloc)\s*\([^)]*\*", 3),
     ("free", r"\bfree\s*\(", 2),
+    ("index", r"\w\[\s*[A-Za-z_]\w*\s*(?:[-+]\s*\w+\s*)?\]\s*=", 1),
     ("system", r"\b(system|popen|execl|execlp|execv|execvp|shell_exec|passthru|proc_open)\s*\(", 4),
     ("os.system", r"\bos\.(system|popen)\s*\(", 5),
     ("shell=True", r"shell\s*=\s*True", 4),
@@ -235,20 +405,39 @@ SINKS = [
     ("include", r"\b(include|require)(_once)?\s*\(?\s*\$", 4),
     ("open", r"\b(open|readfile|file_get_contents|send_file|fopen)\s*\(", 2),
     ("os.path.join", r"os\.path\.join\s*\(", 1),
+    ("archive", r"\.extractall\s*\(|\.extract\s*\(|ZipEntry|TarArchive|tarfile\.open", 3),
     ("requests.get", r"\b(requests\.(get|post)|urlopen|urllib\.request)\b", 3),
     ("weak crypto", r"\bhashlib\.(md5|sha1)\b|\bmd5\s*\(|\bsha1\s*\(|\brandom\.(randint|random)\b|\brand\s*\(", 2),
+    ("tls off", r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|SSL_VERIFYPEER|--insecure|\bcurl\s+[^\n|]*-k\b", 4),
+    ("jwt", r"\bjwt\.(decode|verify)\b|verify_signature|algorithms\s*=", 3),
     ("password", r"(?i)\b(password|passwd|secret|api_?key|token)\w*\s*=\s*[\"'][^\"']{3,}", 3),
+    ("compare secret", r"(?i)(token|secret|password|signature|hmac|digest)\w*\s*(==|!=)", 2),
     ("access", r"\baccess\s*\(", 2),
-    ("xml parser", r"DocumentBuilderFactory|SAXParserFactory|XMLReader|etree\.parse", 2),
-    ("upload", r"move_uploaded_file|\$_FILES", 3),
+    ("tempfile", r"\bmktemp\b|tempfile\.mktemp|/tmp/", 2),
+    ("xml parser", r"DocumentBuilderFactory|SAXParserFactory|XMLReader|etree\.parse|xml\.dom|lxml", 2),
+    ("upload", r"move_uploaded_file|\$_FILES|request\.files", 3),
+    ("authz", r"(?i)\b(is_?admin|role|permission|authori[sz]e|owner|user_?id|current_user|login_required)\b", 2),
+    ("handler", r"@\w*(?:route|get|post|put|delete|mapping)\b|\bapp\.(get|post|put|delete)\s*\(|\brouter\.", 2),
+    ("merge", r"\b(merge|extend|assign|deepCopy|setattr)\s*\(|__proto__|\[\s*key\s*\]\s*=", 2),
+    ("deserialize", r"\b(readObject|fromXML|BinaryFormatter|jsonpickle|shelve\.open)\b", 4),
+    ("lock/race", r"\b(thread|Thread|async|await|goroutine|go\s+func|Lock|mutex|balance)\b", 1),
+    # script'ler
+    ("shell eval", r"(?m)^\s*eval\s+|\$\(\s*\$|`\s*\$", 5),
+    ("curl|sh", r"(curl|wget|iwr|Invoke-WebRequest|DownloadString)[^\n]*\|\s*(ba|z)?sh\b|DownloadString[^\n]*\|\s*iex|\|\s*iex\b", 5),
+    ("rm var", r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+[^\n]*\$", 4),
+    ("chmod", r"\bchmod\s+(-R\s+)?(0?777|a\+w|o\+w|666)\b", 3),
+    ("iex", r"(?i)\bInvoke-Expression\b|\biex\b|Start-Process[^\n]*\$|\[scriptblock\]::Create", 5),
+    ("plaintext secure", r"(?i)ConvertTo-SecureString[^\n]*-AsPlainText", 3),
+    ("batch var", r"(?i)%~?\d|%[A-Za-z_]+%", 1),
+    ("sudo", r"\bsudo\b|NOPASSWD", 2),
 ]
 SOURCES = [
-    ("argv", r"\b(argv|sys\.argv)\b"), ("getenv", r"\bgetenv\s*\("),
-    ("recv", r"\b(recv|recvfrom|fgets|scanf|stdin)\b"), ("input", r"\binput\s*\("),
-    ("request", r"\brequest\.(args|form|data|json|GET|POST|cookies|files|values)\b"),
+    ("argv", r"\b(argv|sys\.argv|ARGV|\$args)\b|\$[1-9@*]|%~?[1-9]"), ("getenv", r"\bgetenv\s*\(|os\.environ|\$env:"),
+    ("recv", r"\b(recv|recvfrom|fgets|scanf|stdin|read -r|Read-Host)\b"), ("input", r"\binput\s*\("),
+    ("request", r"\brequest\.(args|form|data|json|GET|POST|cookies|files|values|headers)\b"),
     ("$_GET", r"\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)\b"),
-    ("req.query", r"\breq\.(query|body|params)\b"),
-    ("getParameter", r"\bgetParameter\s*\(|\bgetHeader\s*\("),
+    ("req.query", r"\breq\.(query|body|params|headers|cookies)\b"),
+    ("getParameter", r"\bgetParameter\s*\(|\bgetHeader\s*\(|@RequestParam|@PathVariable|@RequestBody"),
 ]
 _SINKS = [(t, re.compile(r), w) for t, r, w in SINKS]
 _SOURCES = [(t, re.compile(r)) for t, r in SOURCES]
@@ -274,18 +463,90 @@ def rank(code):
     return score, tags
 
 
+# ---------------------------------------------------------------- baglam (cagiranlar)
+def _callers(name, spans, lines, own):
+    if name.startswith("<") or len(name) < 3:
+        return []
+    rx = re.compile(r"(?<![\w$.])" + re.escape(name) + r"\b(?!\s*=)")
+    out = []
+    for other, a, b in spans:
+        if (other, a, b) == own:
+            continue
+        for ln in range(a, b + 1):
+            text = lines[ln - 1]
+            if rx.search(text) and not re.match(r"\s*(def|function|sub|func|fn)\s", text):
+                out.append(f"  {other} line {ln}: {text.strip()[:160]}")
+                if len(out) >= 3:
+                    return out
+    return out
+
+
+def build_candidates(path, src, lang):
+    """Tek bir kaynak metin -> Candidate listesi (siralanmamis)."""
+    lines = src.split("\n")
+    spans = split_source(src, lang)
+    out = []
+    for span in spans:
+        name, a, b = span
+        callers = _callers(name, spans, lines, span)
+        ctx = ("Called from (same file):\n" + "\n".join(callers)) if callers else ""
+        wins = windows(a, b, lines)
+        for k, (wa, wb) in enumerate(wins, 1):
+            code = "\n".join(lines[wa - 1:wb])
+            score, tags = rank(code)
+            c = ctx
+            if k > 1:
+                head = "\n".join(lines[a - 1:min(a + 2, b)])
+                c = (f"This is a later window of '{name}' (starts at line {a}). Function header:\n"
+                     f"{head}\n" + (("\n" + ctx) if ctx else ""))
+            out.append(Candidate(file=path, name=name, lang=lang, start=wa, end=wb, code=code,
+                                 score=score, tags=tags, part=f"{k}/{len(wins)}" if len(wins) > 1 else "",
+                                 context=c))
+    return out
+
+
+def split_text(src, name="snippet", lang=None):
+    """Yapistirilmis kod (Open WebUI) -> siralanmis Candidate listesi."""
+    lang = lang or detect_lang(name, text=src, fallback=None) or guess_lang(src)
+    cands = build_candidates(name, src, lang)
+    cands.sort(key=lambda c: -c.score)
+    return cands
+
+
+_GUESS = [
+    ("php", r"<\?php|\$_(GET|POST|REQUEST)"),
+    ("powershell", r"(?im)^\s*param\s*\(|\b(Write-Host|Get-ChildItem|Invoke-Expression|Set-Content|\$env:)"),
+    ("shell", r"(?m)^#!.*\b(ba|z|k)?sh\b|^\s*(echo|export|fi|then|done)\b|\$\{?\w+\}?\s*$"),
+    ("batch", r"(?im)^\s*@echo\s+off|^\s*set\s+/[pa]\b|%~?\d"),
+    ("python", r"(?m)^\s*(def\s+\w+\s*\(.*\)\s*:|import\s+\w+|from\s+\w[\w.]*\s+import\b)"),
+    ("c", r"(?m)^\s*#include\s*[<\"]"),
+    ("java", r"\bpublic\s+(static\s+)?(class|void)\b|System\.out\.println"),
+    ("csharp", r"\busing\s+System\b|\bnamespace\s+\w+"),
+    ("go", r"(?m)^package\s+\w+|\bfunc\s+\w+\("),
+    ("rust", r"\bfn\s+\w+\s*\(|\blet\s+mut\b"),
+    ("javascript", r"\b(const|let)\s+\w+\s*=|=>|require\(|console\.log|function\s+\w+\s*\("),
+    ("ruby", r"(?m)^\s*(def\s+\w+[^:]*$|end\s*$|puts\b)"),
+    ("perl", r"(?m)^\s*(my\s+[\$@%]|use\s+strict)"),
+]
+
+
+def guess_lang(src):
+    first = src.lstrip().split("\n", 1)[0]
+    lang = _shebang_lang(first.strip())
+    if lang:
+        return lang
+    for lang, rx in _GUESS:
+        if re.search(rx, src):
+            return lang
+    return "text"
+
+
 def split_path(path):
     """Dosya/klasor -> risk puanina gore (yuksekten dusuge) siralanmis Candidate listesi."""
     cands = []
-    for fp in iter_files(path):
-        lang = detect_lang(fp)
+    for fp, lang in iter_files(path):
         with open(fp, encoding="utf-8", errors="ignore") as f:
             src = f.read()
-        lines = src.split("\n")
-        for name, a, b in split_source(src, lang):
-            code = "\n".join(lines[a - 1:b])
-            score, tags = rank(code)
-            cands.append(Candidate(file=fp, name=name, lang=lang, start=a, end=b,
-                                   code=code, score=score, tags=tags))
+        cands.extend(build_candidates(fp, src, lang))
     cands.sort(key=lambda c: -c.score)
     return cands
