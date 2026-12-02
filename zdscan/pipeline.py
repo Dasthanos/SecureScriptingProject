@@ -16,7 +16,6 @@ from .splitter import split_path
 from .llm import Ollama, LLMError
 from .auditor import SYSTEM, RESPONSE_SCHEMA, auditor_prompt, parse_response, merge
 from .rag import load_default, context_for
-from .verifier import verify
 from . import baseline
 from . import report
 
@@ -30,7 +29,7 @@ def make_client(model, host=None, cpu_only=False):
 AGENT_MODES = ("full", "fast")
 
 
-def analyze_candidate(cand, client, store, model="", use_llm=True, do_verify=False, mode="full"):
+def analyze_candidate(cand, client, store, model="", use_llm=True, mode="full"):
     """One unit of code -> (findings, info).
 
     mode "full": profile -> retrieve -> audit -> critic -> fix (agentic, 2-4 LLM calls per unit)
@@ -69,10 +68,7 @@ def analyze_candidate(cand, client, store, model="", use_llm=True, do_verify=Fal
                     info["steps"]["fix"] = round(time.time() - t, 1)
         except LLMError as e:
             info["error"] = str(e)
-    findings = merge(llm_findings, static)
-    if do_verify:
-        findings = [verify(f, cand) for f in findings]
-    return findings, info
+    return merge(llm_findings, static), info
 
 
 def dedupe(findings):
@@ -112,7 +108,7 @@ def scan(args, log=print):
             over_time = args.time_limit and time.time() - t0 > args.time_limit
             use_llm = client is not None and not llm_disabled_reason and not over_budget and not over_time
             fs, info = analyze_candidate(cand, client, store, model=args.model, use_llm=use_llm,
-                                         do_verify=args.verify, mode=agent_mode)
+                                         mode=agent_mode)
             scanned += 1
             warnings += info["warnings"]
             refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]

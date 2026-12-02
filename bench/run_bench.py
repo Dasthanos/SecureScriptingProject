@@ -40,7 +40,7 @@ def run(bench, config, model, host, cpu, out_root, quiet=True):
     src, truth_path = BENCHES[bench]
     out = os.path.join(out_root, bench, config)
     args = argparse.Namespace(path=os.path.join(ROOT, src), model=model, host=host, cpu=cpu, out=out,
-                              budget=None, time_limit=None, dry_run=False, verify=False,
+                              budget=None, time_limit=None, dry_run=False,
                               rag_dir=os.path.join(ROOT, "rag"), **CONFIGS[config])
     t = time.time()
     scan(args, log=(lambda *a, **k: None) if quiet else print)

@@ -20,7 +20,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "verifier", "report", "pipeline"]
+ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "report", "pipeline"]
 KB_FILES = ["patterns.jsonl", "catalogs.jsonl", "seed_kb.jsonl", "cve_seed.jsonl", "kb.jsonl"]
 
 

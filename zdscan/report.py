@@ -58,8 +58,7 @@ def render_markdown(findings, meta, title="zdscan security report"):
         lang = meta.get("lang_of", {}).get(f.file, "")
         L += [f"## {i}. [{f.severity.upper()}] {f.cwe}: {safe_text(f.title)}",
               f"`{os.path.basename(f.file)}:{f.line}` in `{f.function}` | confidence {f.confidence:.2f} | "
-              f"detected by: {_DETECTOR.get(f.detector, f.detector)}"
-              + (f" | verified: {f.verified}" if f.verified is not None else ""),
+              f"detected by: {_DETECTOR.get(f.detector, f.detector)}",
               "", fence(f.evidence, lang), "",
               f"**Attack path:** {safe_text(f.attacker_path)}", "",
               f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]

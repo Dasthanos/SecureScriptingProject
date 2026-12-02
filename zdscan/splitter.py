@@ -1,10 +1,10 @@
-"""Fonksiyon bolucu + risk siralayici (Kisi 2). Saf Python, harici kutuphane yok.
+"""Code splitter and risk ranker. Pure Python, no external libraries.
 
-Kurallar (P0):
-  - Hicbir girdi "0 parca" ile sonuclanmaz: bilinmeyen dil -> satir pencereleri.
-  - Fonksiyon disindaki (top-level) kod da taranir: script'lerin cogu boyledir.
-  - Uzun fonksiyonlar kesilmez, ortusen pencerelere bolunur.
-  - Siralama sadece SIRAYI belirler; hicbir parca elenmez.
+Rules:
+  - No input ever produces zero units: unknown languages are split into line windows.
+  - Code outside functions (top-level) is scanned too; most scripts are written that way.
+  - Long functions are never truncated; they are split into overlapping windows.
+  - Ranking only decides the ORDER of analysis; no unit is ever dropped.
 """
 import os
 import re
@@ -36,12 +36,12 @@ BRACE_LANGS = {"c", "cpp", "java", "javascript", "php", "go", "rust", "csharp", 
                "scala", "swift", "shell", "powershell", "perl", "groovy"}
 HASH_COMMENT = {"python", "php", "shell", "powershell", "perl", "ruby", "makefile", "dockerfile"}
 MAX_FILE_BYTES = 1_500_000
-WIN_LINES = 80          # pencere boyu (satir)
+WIN_LINES = 80          # window size (lines)
 WIN_OVERLAP = 15
-WIN_CHARS = 6000        # pencere boyu (karakter) - kucuk model + 8k baglam icin
+WIN_CHARS = 6000        # window size (characters), sized for a small model with an 8k context
 
 
-# ---------------------------------------------------------------- dil tespiti
+# ---------------------------------------------------------------- language detection
 def _shebang_lang(first_line):
     if not first_line.startswith("#!"):
         return None
@@ -66,7 +66,7 @@ def is_text(path):
 
 
 def detect_lang(path, text=None, fallback=None):
-    """Uzanti -> dosya adi -> shebang -> fallback (tek dosya verildiyse 'text')."""
+    """Extension -> file name -> shebang -> fallback ('text' when a single file is given)."""
     base = os.path.basename(path).lower()
     ext = os.path.splitext(base)[1]
     if ext in EXT_LANG:
@@ -80,7 +80,7 @@ def detect_lang(path, text=None, fallback=None):
 
 
 def iter_files(root):
-    """-> (yol, dil). Klasorde: bilinen uzanti ya da shebang. Tek dosyada: metinse her zaman."""
+    """-> (path, lang). In a folder: known extension or shebang. A single file: always, if it is text."""
     if os.path.isfile(root):
         if os.path.splitext(root)[1].lower() not in BINARY_EXT and is_text(root):
             yield root, detect_lang(root, fallback="text")
@@ -96,9 +96,9 @@ def iter_files(root):
                 yield p, lang
 
 
-# ---------------------------------------------------------------- maskeleme
+# ---------------------------------------------------------------- masking
 def mask(src, lang):
-    """Yorum ve string icerigini bosluga cevirir (uzunluk ve satir sonlari korunur)."""
+    """Replace comment and string contents with spaces (length and line breaks are kept)."""
     out = list(src)
     n = len(src)
     hash_word_start = lang in ("shell", "powershell", "perl", "ruby", "makefile", "dockerfile")
@@ -126,7 +126,7 @@ def mask(src, lang):
             i = j
             continue
         if c == "#" and lang in HASH_COMMENT:
-            # shell/perl: $# ${#x} yorum degil -> sadece kelime basindaki # yorumdur
+            # shell/perl: $# and ${#x} are not comments; only a # at the start of a word is
             if not hash_word_start or i == 0 or src[i - 1] in " \t\n;":
                 j = src.find("\n", i)
                 j = n if j < 0 else j
@@ -155,13 +155,13 @@ def mask(src, lang):
                 blank(i + 1, j)
                 i = j + 1
             else:
-                i += 1          # kapanmayan tirnak (Rust lifetime, "don't" vb.) -> yoksay
+                i += 1          # unclosed quote (Rust lifetime, "don't", ...): ignore it
             continue
         i += 1
     return "".join(out)
 
 
-# ---------------------------------------------------------------- suslu parantezli diller
+# ---------------------------------------------------------------- brace languages
 _GENERIC = re.compile(
     r"([A-Za-z_$~][\w$~]*(?:(?:::|\.)[A-Za-z_$~][\w$~]*)*)\s*\([^{};]*\)\s*"
     r"(?:(?:const|noexcept|override|final|volatile|throws\s+[\w.,\s]+|->\s*[\w<>:&*\s]+"
@@ -196,7 +196,7 @@ def header_name(h, lang):
         m = _KW_FUN[lang].search(h)
         if m:
             return m.group(1)
-    if re.search(r"\bnew\s+[\w.<>]+\s*\([^)]*\)\s*$", h):      # anonim sinif
+    if re.search(r"\bnew\s+[\w.<>]+\s*\([^)]*\)\s*$", h):      # anonymous class
         return None
     if lang == "javascript":
         m = _ARROW.search(h)
@@ -243,7 +243,7 @@ def split_braces(src, lang):
                         off += len(line) + 1
                     else:
                         break
-                if lang in _SPECIFIC:            # baslik satirinin kendisinden basla
+                if lang in _SPECIFIC:            # start at the header line itself
                     pos, starts, hl = hs, [], header.split("\n")
                     for line in hl:
                         starts.append(pos)
@@ -302,7 +302,7 @@ def split_python(src):
     return out
 
 
-# ---------------------------------------------------------------- fonksiyon disi kod
+# ---------------------------------------------------------------- code outside functions
 _TRIVIAL = re.compile(
     r"^\s*(?:$|[{}()\[\];,]+$|#!|#include\b|#pragma\b|#if|#endif|#else|#define\s+\w+\s*$|"
     r"import\b|from\s+[\w.]+\s+import\b|package\b|using\s+[\w.]+;|namespace\b|use\s+[\w:\\]+;|"
@@ -313,7 +313,7 @@ _COMMENT_LINE = re.compile(r"^\s*(?:#|//|/\*|\*|--|REM\b|::|'|<#|#>|\")", re.I)
 
 
 def _meaningful(raw, masked, lang):
-    """Yorum/bos/import/sinif basligi disinda bir sey iceren satir mi?"""
+    """Does the line contain anything besides comments, blanks, imports or class headers?"""
     if lang in ("batch", "sql", "vbscript", "lua", "text", "ruby") and _COMMENT_LINE.match(raw):
         return False
     s = masked.strip()
@@ -323,7 +323,7 @@ def _meaningful(raw, masked, lang):
 
 
 def top_level_blocks(src, lang, spans):
-    """Fonksiyonlarin kapsamadigi, anlamli kod iceren ardisik satir bloklari."""
+    """Consecutive lines not covered by any function that contain meaningful code."""
     lines = src.split("\n")
     mlines = mask(src, lang).split("\n")
     covered = [False] * (len(lines) + 2)
@@ -344,7 +344,7 @@ def top_level_blocks(src, lang, spans):
     out = []
     for a, b in blocks:
         if any(_meaningful(lines[k - 1], mlines[k - 1], lang) for k in range(a, b + 1)):
-            while a < b and not lines[a - 1].strip():      # bas/son bos satirlari kirp
+            while a < b and not lines[a - 1].strip():      # trim leading/trailing blank lines
                 a += 1
             while b > a and not lines[b - 1].strip():
                 b -= 1
@@ -353,8 +353,8 @@ def top_level_blocks(src, lang, spans):
 
 
 def split_source(src, lang):
-    """-> [(isim, baslangic_satiri, bitis_satiri)]: fonksiyonlar + fonksiyon disi bloklar.
-    Fonksiyon bulunamayan dillerde (ruby, lua, batch, text...) tum dosya <top-level> olur."""
+    """-> [(name, start_line, end_line)]: functions + blocks of code outside functions.
+    For languages without function detection (ruby, lua, batch, text...) the whole file is <top-level>."""
     if lang == "python":
         spans = split_python(src)
     elif lang in BRACE_LANGS:
@@ -367,7 +367,7 @@ def split_source(src, lang):
 
 
 def windows(a, b, lines):
-    """[a,b] araligini WIN_LINES / WIN_CHARS sinirli, ortusen pencerelere bol."""
+    """Split the line range [a, b] into overlapping windows limited by WIN_LINES / WIN_CHARS."""
     if b - a + 1 <= WIN_LINES and sum(len(l) + 1 for l in lines[a - 1:b]) <= WIN_CHARS:
         return [(a, b)]
     out, s = [], a
@@ -376,7 +376,7 @@ def windows(a, b, lines):
         while e <= b and e - s < WIN_LINES and size + len(lines[e - 1]) + 1 <= WIN_CHARS:
             size += len(lines[e - 1]) + 1
             e += 1
-        e = max(e - 1, s)                     # en az 1 satir (cok uzun tek satir)
+        e = max(e - 1, s)                     # at least 1 line (one very long line)
         out.append((s, e))
         if e >= b:
             break
@@ -384,7 +384,7 @@ def windows(a, b, lines):
     return out
 
 
-# ---------------------------------------------------------------- risk siralama
+# ---------------------------------------------------------------- risk ranking
 SINKS = [
     ("strcpy", r"\b(strcpy|strcat|wcscpy|stpcpy)\s*\(", 5),
     ("gets", r"\bgets\s*\(", 6),
@@ -421,7 +421,7 @@ SINKS = [
     ("merge", r"\b(merge|extend|assign|deepCopy|setattr)\s*\(|__proto__|\[\s*key\s*\]\s*=", 2),
     ("deserialize", r"\b(readObject|fromXML|BinaryFormatter|jsonpickle|shelve\.open)\b", 4),
     ("lock/race", r"\b(thread|Thread|async|await|goroutine|go\s+func|Lock|mutex|balance)\b", 1),
-    # script'ler
+    # scripts
     ("shell eval", r"(?m)^\s*eval\s+|\$\(\s*\$|`\s*\$", 5),
     ("curl|sh", r"(curl|wget|iwr|Invoke-WebRequest|DownloadString)[^\n]*\|\s*(ba|z)?sh\b|DownloadString[^\n]*\|\s*iex|\|\s*iex\b", 5),
     ("rm var", r"\brm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+[^\n]*\$", 4),
@@ -444,7 +444,7 @@ _SOURCES = [(t, re.compile(r)) for t, r in SOURCES]
 
 
 def rank(code):
-    """-> (puan, etiketler)"""
+    """-> (score, tags)"""
     tags, score, best = [], 0.0, 0
     for tag, rx, w in _SINKS:
         if rx.search(code):
@@ -463,7 +463,7 @@ def rank(code):
     return score, tags
 
 
-# ---------------------------------------------------------------- baglam (cagiranlar)
+# ---------------------------------------------------------------- context (callers)
 def _callers(name, spans, lines, own):
     if name.startswith("<") or len(name) < 3:
         return []
@@ -482,7 +482,7 @@ def _callers(name, spans, lines, own):
 
 
 def build_candidates(path, src, lang):
-    """Tek bir kaynak metin -> Candidate listesi (siralanmamis)."""
+    """One source text -> list of Candidates (unsorted)."""
     lines = src.split("\n")
     spans = split_source(src, lang)
     out = []
@@ -506,7 +506,7 @@ def build_candidates(path, src, lang):
 
 
 def split_text(src, name="snippet", lang=None):
-    """Yapistirilmis kod (Open WebUI) -> siralanmis Candidate listesi."""
+    """Pasted code (Open WebUI) -> list of Candidates, most risky first."""
     lang = lang or detect_lang(name, text=src, fallback=None) or guess_lang(src)
     cands = build_candidates(name, src, lang)
     cands.sort(key=lambda c: -c.score)
@@ -542,7 +542,7 @@ def guess_lang(src):
 
 
 def split_path(path):
-    """Dosya/klasor -> risk puanina gore (yuksekten dusuge) siralanmis Candidate listesi."""
+    """File or folder -> list of Candidates sorted by risk score (highest first)."""
     cands = []
     for fp, lang in iter_files(path):
         with open(fp, encoding="utf-8", errors="ignore") as f:

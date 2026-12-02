@@ -1,7 +1,10 @@
-"""Yerel RAG: saf Python BM25, internet ve ek kutuphane gerektirmez.
+"""Local RAG: pure-Python BM25 retrieval; no internet and no extra libraries.
 
-    store = RagStore.load("rag/kb.jsonl", "rag/seed_kb.jsonl")
-    ctx   = context_for(store, fonksiyon_kodu, lang="c", tags=["strcpy"])
+    store = load_default("rag")
+    ctx   = context_for(store, function_code, lang="c", tags=["strcpy"], profile="...")
+
+    python zdscan/rag.py --stats
+    python zdscan/rag.py --query "memcpy(bp, pl, payload)" --lang c
 """
 import json, math, re, argparse, sys, os
 from collections import Counter
@@ -28,7 +31,7 @@ def norm_lang(lang):
 
 
 def tokenize(text):
-    """strcpy, os.system, getUserById -> butun + parcali tokenlar."""
+    """strcpy, os.system, getUserById -> whole identifiers plus their split parts."""
     out = []
     for ident in _ID.findall(text or ""):
         low = ident.lower()
@@ -181,7 +184,7 @@ def load_default(root="rag"):
 
 
 def _main(argv=None):
-    ap = argparse.ArgumentParser(description="RAG arama / demo")
+    ap = argparse.ArgumentParser(description="Search the knowledge base / demo")
     ap.add_argument("--kb", nargs="*")
     ap.add_argument("--file")
     ap.add_argument("--query", default="")
@@ -191,7 +194,7 @@ def _main(argv=None):
     a = ap.parse_args(argv)
     paths = a.kb or default_kb_paths()
     if not paths:
-        sys.exit("KB yok. Once: python tools/seed_kb.py")
+        sys.exit("No knowledge base found in rag/. Run: python tools/seed_patterns.py && python tools/seed_kb.py")
     store = RagStore.load(*paths)
     if a.stats:
         langs = Counter(norm_lang(d.get("lang")) or "-" for d in store.docs)

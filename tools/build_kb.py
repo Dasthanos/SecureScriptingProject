@@ -1,4 +1,4 @@
-"""MITRE CWE XML -> rag/kb.jsonl  (internet gerektirmez; XML'i bir kez elle indir)
+"""MITRE CWE XML -> rag/kb.jsonl  (offline: download the XML once by hand while building the KB)
 
     https://cwe.mitre.org/data/xml/cwec_latest.xml.zip
     python tools/build_kb.py cwec_latest.xml.zip --out rag/kb.jsonl
@@ -140,7 +140,7 @@ def main(argv=None):
     ap.add_argument("--out", default="rag/kb.jsonl")
     ap.add_argument("--top25", action="store_true")
     ap.add_argument("--ids", type=int, nargs="*")
-    ap.add_argument("--extra", nargs="*", default=[], help="ek jsonl (ayni sema)")
+    ap.add_argument("--extra", nargs="*", default=[], help="extra JSONL files with the same schema")
     ap.add_argument("--refilter", metavar="JSONL", help="drop hardware/quality-only CWEs from an existing KB file")
     a = ap.parse_args(argv)
     if a.refilter:
@@ -156,7 +156,7 @@ def main(argv=None):
     with open(a.out, "w", encoding="utf-8") as f:
         for r in recs:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"{len(recs)} kayit yazildi ({sum(1 for r in recs if r['bad'])} kodlu) -> {a.out}")
+    print(f"{len(recs)} records written ({sum(1 for r in recs if r['bad'])} with code) -> {a.out}")
 
 
 if __name__ == "__main__":

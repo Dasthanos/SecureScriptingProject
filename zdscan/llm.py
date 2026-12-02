@@ -1,4 +1,4 @@
-"""Local Ollama client (Kisi 1). Standard library only; never talks to anything but the Ollama host."""
+"""Local Ollama client. Standard library only; never talks to anything but the Ollama host."""
 import json
 import os
 import urllib.request

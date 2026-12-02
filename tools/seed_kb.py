@@ -1,5 +1,5 @@
-"""Elle yazilmis baslangic bilgi tabani -> rag/seed_kb.jsonl
-CWE XML indirilemese bile RAG calisir. Kendi kayitlarini SEED listesine ekleyebilirsin."""
+"""Hand-written starter knowledge base -> rag/seed_kb.jsonl
+Language-specific examples; the RAG works even without the CWE XML. Add your own records to SEED."""
 import json, os
 
 E = lambda cwe, name, desc, lang, bad, good, kw: dict(
@@ -138,4 +138,4 @@ if __name__ == "__main__":
     with open("rag/seed_kb.jsonl", "w", encoding="utf-8") as f:
         for r in SEED:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"{len(SEED)} seed kayit -> rag/seed_kb.jsonl")
+    print(f"{len(SEED)} seed records -> rag/seed_kb.jsonl")

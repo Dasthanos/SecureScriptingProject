@@ -1,4 +1,4 @@
-"""Auditor prompt and response parsing (Kisi 1).
+"""Auditor prompt and response parsing.
 
 Design for small local models:
   - A fixed, question-by-question CHECKLIST instead of "find vulnerabilities": small models
@@ -165,7 +165,7 @@ def parse_response(text, cand, model=""):
         ev = _norm(str(it.get("evidence", "")))
         ev = re.sub(r"^\d+\s*\|\s*", "", ev)               # model copied the line number too
         idx = next((i for i, l in enumerate(lines) if ev and (_norm(l) == ev or ev in _norm(l))), None)
-        if idx is None:                       # kodda olmayan satir = uydurma
+        if idx is None:                       # line not in the code = hallucination
             dropped += 1
             continue
         m = re.search(r"(\d+)", str(it.get("cwe", "")))

@@ -37,7 +37,7 @@ FILES = [
     ("bench/score.py", "bench/score.py"),
 ]
 ENGINE = ["__init__", "__main__", "agent", "auditor", "baseline", "llm", "pipeline", "rag", "report",
-          "schema", "splitter", "verifier"]
+          "schema", "splitter"]
 FILES += [(f"zdscan/{m}.py", f"zdscan/{m}.py") for m in ENGINE]
 TEXT_EXT = {".md", ".py", ".jsonl", ".json", ".sh", ""}
 EXECUTABLE = {"examples/cleanup.sh"}

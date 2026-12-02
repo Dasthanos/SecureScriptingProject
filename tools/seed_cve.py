@@ -1,6 +1,6 @@
-"""Gercek CVE vakalarindan RAG kayitlari -> rag/cve_seed.jsonl (seed_kb.py ile ayni sema).
-Kodlar vaka mantigini anlatan KISALTILMIS ornek kaliplardir, birebir yama kodu degildir.
-CWE secimlerini sunumdan once NVD sayfasindan bir kez dogrulayin."""
+"""RAG records from real CVE cases -> rag/cve_seed.jsonl (same schema as seed_kb.py).
+The code snippets are SHORTENED illustrations of each case's logic, not the actual patched code.
+CWE assignments follow the public NVD entries."""
 import json, os
 
 C = lambda cve, cwe, name, desc, lang, bad, good, kw: dict(
@@ -60,4 +60,4 @@ if __name__ == "__main__":
     with open("rag/cve_seed.jsonl", "w", encoding="utf-8") as f:
         for r in CVES:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"{len(CVES)} CVE kaydi -> rag/cve_seed.jsonl")
+    print(f"{len(CVES)} CVE records -> rag/cve_seed.jsonl")

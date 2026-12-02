@@ -1,30 +1,28 @@
-"""Ortak veri yapilari. Uc kisi de bunlara gore kod yazar; haber vermeden degistirmeyin.
+"""Shared data structures used by every module. Change them only together with all callers.
 
-P0 eklemeleri (geriye uyumlu, hepsi varsayilanli):
-  Candidate.part     - uzun fonksiyonlar pencerelere bolununce "2/3" gibi
-  Candidate.context  - ayni dosyadaki cagiranlar vb. (LLM'e baglam, satir numarasiz)
-  Finding.fix        - onerilen guvenli duzeltme
-  Finding.detector   - "llm", "static" ya da "llm+static"
+Candidate  one unit of code sent to the analysis (a function, a top-level script block, or a
+           window of a long function)
+Finding    one reported vulnerability
 """
 from dataclasses import dataclass, field, asdict
-from typing import List, Optional
+from typing import List
 
 SEVERITIES = ("low", "medium", "high", "critical")
 
 
 @dataclass
 class Candidate:
-    """Splitter'in urettigi, LLM'e gidecek tek bir fonksiyon (ya da kod parcasi)."""
+    """A unit of code produced by the splitter."""
     file: str
-    name: str
+    name: str             # function name, or "<top-level>" for code outside functions
     lang: str
-    start: int            # 1 tabanli baslangic satiri
+    start: int            # first line, 1-based
     end: int
     code: str
-    score: float = 0.0    # riskli-patern puani (sadece siralama icin)
-    tags: List[str] = field(default_factory=list)   # eslesen patern adlari (RAG sorgusunda da kullanilir)
-    part: str = ""        # "" ya da "2/3" (uzun fonksiyon penceresi)
-    context: str = ""     # cagiranlar / fonksiyon basligi (sadece bilgi)
+    score: float = 0.0    # risk score from dangerous-pattern matches (only used for ordering)
+    tags: List[str] = field(default_factory=list)   # matched pattern names (also used in the RAG query)
+    part: str = ""        # "" or e.g. "2/3" when a long function is split into windows
+    context: str = ""     # callers in the same file / function header (information for the model)
 
     @property
     def label(self):
@@ -40,20 +38,19 @@ class Candidate:
 
 @dataclass
 class Finding:
-    """Auditor'un buldugu ve dogruladigi acik."""
+    """A vulnerability reported by the model and/or the deterministic rules."""
     file: str
     function: str
     line: int
     cwe: str
     severity: str
     title: str
-    evidence: str          # koddan birebir alinan satir
-    attacker_path: str     # saldirgan verisi bu satira nasil ulasiyor
+    evidence: str          # the vulnerable line, copied exactly from the code
+    attacker_path: str     # how attacker data or actions reach that line
     explanation: str
     confidence: float = 0.5
-    verified: Optional[bool] = None   # verifier (Kisi 3) doldurur
     model: str = ""
-    fix: str = ""          # onerilen guvenli duzeltme (kod ya da kisa tarif)
+    fix: str = ""          # suggested secure fix (code or a precise change)
     detector: str = "llm"  # llm | static | llm+static
 
     def to_dict(self):

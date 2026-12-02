@@ -1,4 +1,4 @@
-"""Agent steps around the audit call (Kisi 1).
+"""Agent steps around the audit call.
 
     1. PROFILE  short JSON description of the unit: purpose, attacker inputs, sensitive operations,
                 existing checks, suspicions. Used as the retrieval query (it matches the wording of

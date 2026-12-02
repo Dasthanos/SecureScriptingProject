@@ -60,7 +60,7 @@ Secure-Scripting-Project/
 │   ├── auditor.py            audit prompt (8-question checklist), answer parsing, merging
 │   ├── baseline.py           deterministic high-precision rules
 │   ├── llm.py                Ollama client (the only network code)
-│   └── pipeline.py, report.py, schema.py, verifier.py, __main__.py
+│   └── pipeline.py, report.py, schema.py, __main__.py
 ├── rag/                    knowledge base (JSON Lines)
 │   ├── patterns.jsonl        51 mistake-shape cards
 │   ├── catalogs.jsonl        12 per-language catalogs

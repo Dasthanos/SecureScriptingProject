@@ -31,7 +31,6 @@ def main(argv=None):
                    help="full: profile -> retrieve -> audit -> critic -> fix (default); fast: one audit call per unit")
     s.add_argument("--no-rag", action="store_true")
     s.add_argument("--rag-dir", default=os.path.join(ROOT, "rag"))
-    s.add_argument("--verify", action="store_true", help="run the verifier (stub)")
 
     a = ap.parse_args(argv)
     if a.cmd == "doctor":

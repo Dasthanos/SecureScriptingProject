@@ -41,7 +41,7 @@ class T(unittest.TestCase):
         self.assertEqual(context_for(None, "x"), "")
     def test_build_kb(self):
         recs = build_kb.build(os.path.join(ROOT, "tests/data/mini_cwe.xml"))
-        self.assertEqual(len(recs), 2)  # deprecated atlandi; genel + 1 ornek
+        self.assertEqual(len(recs), 2)  # deprecated entry skipped; general record + 1 example
         self.assertEqual(recs[1]["lang"], "c"); self.assertIn("strcpy", recs[1]["bad"])
         self.assertIn("CVE-2000-0001", recs[0]["cves"])
 

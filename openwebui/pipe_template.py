@@ -27,7 +27,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 _MODULES = None          # filled by tools/build_owui.py: {"schema": "<source>", ...}
-_MODULE_ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "verifier", "report", "pipeline"]
+_MODULE_ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "report", "pipeline"]
 _KB_GZ_B64 = None        # filled by tools/build_owui.py
 _PKG = "zdscan_owui"
 
@@ -241,7 +241,7 @@ class Pipe:
             where = f"{os.path.basename(cand.file)}:{cand.label}"
             await status(f"[{i}/{len(cands)}] {'Analyzing' if use_llm else 'Rule check'} {where} ...")
             fs, info = await asyncio.to_thread(eng.pipeline.analyze_candidate, cand, client, store,
-                                               v.MODEL, use_llm, False, mode)
+                                               v.MODEL, use_llm, mode)
             findings += fs
             warnings += info["warnings"]
             refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
