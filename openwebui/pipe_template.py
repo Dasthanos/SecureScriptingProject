@@ -27,7 +27,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 _MODULES = None          # filled by tools/build_owui.py: {"schema": "<source>", ...}
-_MODULE_ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "verifier", "report", "pipeline"]
+_MODULE_ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "verifier", "report", "pipeline"]
 _KB_GZ_B64 = None        # filled by tools/build_owui.py
 _PKG = "zdscan_owui"
 
@@ -92,7 +92,7 @@ def _kb_docs():
         return [json.loads(l) for l in raw.splitlines() if l.strip()]
     root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rag")
     docs = []
-    for n in ("kb.jsonl", "seed_kb.jsonl", "cve_seed.jsonl"):
+    for n in ("patterns.jsonl", "catalogs.jsonl", "seed_kb.jsonl", "cve_seed.jsonl", "kb.jsonl"):
         p = os.path.join(root, n)
         if os.path.exists(p):
             with open(p, encoding="utf-8") as f:
@@ -167,6 +167,9 @@ class Pipe:
         MODEL: str = Field(default="qwen2.5-coder:7b",
                            description="Ollama model tag. Faster alternative: qwen2.5-coder:3b")
         USE_RAG: bool = Field(default=True, description="Add retrieved CWE/OWASP/CVE knowledge to each prompt.")
+        AGENT_MODE: str = Field(default="full",
+                                description="full: profile -> retrieve -> audit -> critic -> fix; "
+                                            "fast: one audit call per unit (quicker on slow CPUs).")
         CPU_ONLY: bool = Field(default=False, description="Force num_gpu=0 (to measure CPU-only speed).")
         MAX_LLM_UNITS: int = Field(default=40, description="Max code units sent to the LLM per request; "
                                                           "the rest still get the deterministic rules.")
@@ -229,7 +232,8 @@ class Pipe:
         except Exception as e:  # noqa: BLE001
             llm_note = f"cannot reach Ollama at {v.OLLAMA_URL} ({e}); check the OLLAMA_URL valve"
 
-        findings, warnings = [], []
+        mode = v.AGENT_MODE if v.AGENT_MODE in eng.pipeline.AGENT_MODES else "full"
+        findings, warnings, refuted, step_time = [], [], [], {}
         llm_units = errors = consec = dropped = bad_json = 0
         for i, cand in enumerate(cands, 1):
             use_llm = (not llm_note and llm_units < v.MAX_LLM_UNITS
@@ -237,9 +241,12 @@ class Pipe:
             where = f"{os.path.basename(cand.file)}:{cand.label}"
             await status(f"[{i}/{len(cands)}] {'Analyzing' if use_llm else 'Rule check'} {where} ...")
             fs, info = await asyncio.to_thread(eng.pipeline.analyze_candidate, cand, client, store,
-                                               v.MODEL, use_llm)
+                                               v.MODEL, use_llm, False, mode)
             findings += fs
             warnings += info["warnings"]
+            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
+            for k, sec in info["steps"].items():
+                step_time[k] = round(step_time.get(k, 0) + sec, 1)
             if use_llm:
                 if info["error"]:
                     errors += 1
@@ -255,8 +262,8 @@ class Pipe:
         if llm_note:
             llm_note += "; affected units were checked with deterministic rules only"
         findings = eng.pipeline.dedupe(findings)
-        meta = dict(model=v.MODEL, scanned=len(cands), total=len(cands), llm_units=llm_units,
-                    errors=errors, dropped=dropped, bad_json=bad_json,
+        meta = dict(model=v.MODEL, agent=mode, scanned=len(cands), total=len(cands), llm_units=llm_units,
+                    errors=errors, dropped=dropped, bad_json=bad_json, refuted=refuted, step_seconds=step_time,
                     rag=f"{store.N} records" if store else "off", llm_note=llm_note, warnings=warnings,
                     seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         if llm_units < len(cands) and not llm_note:

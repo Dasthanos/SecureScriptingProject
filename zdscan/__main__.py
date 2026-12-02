@@ -27,6 +27,8 @@ def main(argv=None):
     s.add_argument("--time-limit", type=float, help="seconds; after this, deterministic rules only")
     s.add_argument("--dry-run", action="store_true", help="no analysis, only split + ranking")
     s.add_argument("--static-only", action="store_true", help="no LLM, deterministic rules only")
+    s.add_argument("--agent", choices=("full", "fast"), default="full",
+                   help="full: profile -> retrieve -> audit -> critic -> fix (default); fast: one audit call per unit")
     s.add_argument("--no-rag", action="store_true")
     s.add_argument("--rag-dir", default=os.path.join(ROOT, "rag"))
     s.add_argument("--verify", action="store_true", help="run the verifier (stub)")

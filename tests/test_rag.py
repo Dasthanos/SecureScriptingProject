@@ -1,7 +1,7 @@
 import json, os, sys, tempfile, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tools")]
-from zdscan.rag import RagStore, tokenize, format_context, context_for
+from zdscan.rag import RagStore, tokenize, format_context, context_for, retrieve, load_default
 import seed_kb, build_kb
 
 STORE = RagStore(seed_kb.SEED)
@@ -44,6 +44,50 @@ class T(unittest.TestCase):
         self.assertEqual(len(recs), 2)  # deprecated atlandi; genel + 1 ornek
         self.assertEqual(recs[1]["lang"], "c"); self.assertIn("strcpy", recs[1]["bad"])
         self.assertIn("CVE-2000-0001", recs[0]["cves"])
+
+    # Zero-day style probes: no classic sink names; the right mistake shape must come first.
+    NOVEL = [
+        ("int idx = atoi(req); table[idx] = val;", "c", "CWE-129"),
+        ("unsigned short n = hdr->len; char *b = malloc(n); memcpy(b, data, hdr->len);", "c", "CWE-130"),
+        ("def get_invoice(invoice_id): return db.query(Invoice).get(invoice_id).to_json()", "python", "CWE-639"),
+        ("for m in zf.namelist(): open(os.path.join(dest, m), 'wb').write(zf.read(m))", "python", "CWE-22"),
+        ("payload = jwt.decode(token, options={'verify_signature': False})", "python", "CWE-347"),
+        ('rm -rf $DIR/$1; eval "$CMD"', "shell", "CWE-73"),
+        ("function merge(a,b){ for (const k in b) { if (typeof b[k]==='object') merge(a[k],b[k]); else a[k]=b[k]; } }",
+         "javascript", "CWE-1321"),
+        ("if (acct.balance >= amt) { acct.balance -= amt; save(acct); }", "java", "CWE-362"),
+        ("return redirect(request.args.get('next'))", "python", "CWE-601"),
+    ]
+
+    def test_novel_probes_full_kb(self):
+        store = load_default(os.path.join(ROOT, "rag"))
+        ok = 0
+        for code, lang, cwe in self.NOVEL:
+            hits = retrieve(store, code, lang=lang)
+            if hits and hits[0]["cwe"] == cwe and hits[0].get("kind") == "pattern":
+                ok += 1
+            else:
+                print("NOVEL MISS", cwe, [h["cwe"] for h in hits])
+        print(f"novel top-1 = {ok}/{len(self.NOVEL)}")
+        self.assertGreaterEqual(ok, len(self.NOVEL) - 1)
+
+    def test_hardware_cwes_filtered(self):
+        store = load_default(os.path.join(ROOT, "rag"))
+        self.assertFalse(any(d.get("cwe") in ("CWE-1422", "CWE-1189") for d in store.docs))
+
+    def test_profile_steers_retrieval(self):
+        store = load_default(os.path.join(ROOT, "rag"))
+        code = "def show(req, n):\n    return db.fetch(n)"
+        hits = retrieve(store, code, lang="python",
+                        profile="Loads a record by an id from the request and returns it; no owner check.")
+        self.assertIn("CWE-639", [h["cwe"] for h in hits])
+
+    def test_catalog_in_context(self):
+        store = load_default(os.path.join(ROOT, "rag"))
+        ctx = context_for(store, "eval \"$1\"", "shell")
+        self.assertIn("LANGUAGE NOTES: shell", ctx)
+        self.assertIn("[PATTERN", ctx)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -15,8 +15,12 @@ from .schema import Finding
 _R = []
 
 
-def rule(rid, langs, rx, cwe, sev, title, why, fix, conf=0.7, flags=0):
+_UNLESS = {}        # rule id -> (line regex, unit regex): matches that mean "this is the safe form"
+
+
+def rule(rid, langs, rx, cwe, sev, title, why, fix, conf=0.7, flags=0, unless=None, unless_unit=None):
     _R.append((rid, set(langs) if langs else None, re.compile(rx, flags), cwe, sev, title, why, fix, conf))
+    _UNLESS[rid] = (re.compile(unless) if unless else None, re.compile(unless_unit) if unless_unit else None)
 
 
 C = ("c", "cpp")
@@ -91,7 +95,9 @@ rule("js-tls", JS, r"rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED
 rule("js-proto", JS, r"__proto__|\[\s*(key|k|prop|name|attr)\s*\]\s*=\s*[^=]", "CWE-1321", "medium",
      "Possible prototype pollution in dynamic property write",
      "Writing obj[key] with an attacker key such as __proto__ modifies Object.prototype for the whole app.",
-     "Reject __proto__/constructor/prototype keys or use Object.create(null)/Map.", 0.45)
+     "Reject __proto__/constructor/prototype keys or use Object.create(null)/Map.", 0.45,
+     unless_unit=r"(===|==|!==|!=)\s*[\"'`]__proto__|[\"'`]__proto__[\"'`]\s*(===|==|!==|!=)|"
+                 r"\.includes\(\s*\w+\s*\)|Object\.create\(\s*null\s*\)|new Map\(")
 
 # ------------------------------------------------------------------ PHP
 rule("php-cmd", PHP, r"\b(system|exec|shell_exec|passthru|popen|proc_open)\s*\((?![^;]*escapeshellarg)[^;]*\$", "CWE-78", "critical",
@@ -107,9 +113,11 @@ rule("php-include", PHP, r"\b(include|require)(_once)?\s*\(?[^;]*\$_(GET|POST|RE
 rule("php-unser", PHP, r"\bunserialize\s*\([^)]*\$", "CWE-502", "high", "unserialize() on variable data",
      "Object injection: magic methods of existing classes run on attacker data.",
      "Use json_decode, or unserialize($d, ['allowed_classes' => false]).", 0.7)
-rule("php-sql", PHP, r"\b(mysqli?_query|->query|->exec|pg_query)\s*\([^;]*(\.\s*\$|\"[^\"]*\$\w)", "CWE-89", "critical",
+rule("php-sql", PHP, r"\b(mysqli?_query|->query|->exec|pg_query)\s*\(([^;\"]*,\s*)?(\"[^\"]*\$\w|[^;]*\.\s*\$\w)",
+     "CWE-89", "critical",
      "SQL built by concatenating variables", "Quotes in the variable change the SQL statement.",
-     "Use prepared statements with bound parameters.", 0.8)
+     "Use prepared statements with bound parameters.", 0.8,
+     unless=r"\.\s*(intval|floatval|\(int\)|\(float\)|(mysqli_)?real_escape_string|\$\w+->quote)\s*\(")
 rule("php-xss", PHP, r"\b(echo|print)\b(?![^;]*htmlspecialchars)[^;]*\$_(GET|POST|REQUEST|COOKIE|SERVER)", "CWE-79", "high",
      "Request data echoed without encoding", "Reflected XSS.",
      "htmlspecialchars($v, ENT_QUOTES, 'UTF-8') on output.", 0.85)
@@ -185,6 +193,9 @@ def scan(cand, model=""):
             if langs and cand.lang not in langs:
                 continue
             if not rx.search(line):
+                continue
+            unless_line, unless_unit = _UNLESS.get(rid, (None, None))
+            if (unless_line and unless_line.search(line)) or (unless_unit and unless_unit.search(cand.code)):
                 continue
             ln = cand.start + idx
             if (ln, cwe) in seen:

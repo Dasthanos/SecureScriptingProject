@@ -49,6 +49,7 @@ container), or `http://host.docker.internal:11434` if that is not set. To change
 | `OLLAMA_URL` | Open WebUI's `OLLAMA_BASE_URL` | Ollama as seen **from inside the container** |
 | `MODEL` | `qwen2.5-coder:7b` | Any Ollama model tag, e.g. `qwen2.5-coder:3b` |
 | `USE_RAG` | on | Add retrieved CWE / OWASP / CVE knowledge to each prompt |
+| `AGENT_MODE` | `full` | `full`: profile → retrieve → audit → critic → fix. `fast`: one audit call per unit |
 | `MAX_LLM_UNITS` | 40 | Max functions/blocks sent to the model per message (the rest still get the rule checks) |
 | `TIME_LIMIT_SECONDS` | 1800 | After this, remaining units get the rule checks only |
 | `CPU_ONLY` | off | Force CPU inference (only needed to measure CPU speed on a GPU machine) |
@@ -83,9 +84,12 @@ Docker networking:
 embedding model, which may try to download on first use when offline. zdscan does not need it.
 For a fully offline Open WebUI you can also set `OFFLINE_MODE=true` on the container.
 
-**Speed on CPU:** each function or script block is one model call with a prompt of about 2,000-3,500
-tokens. On a laptop CPU the 7B model can need a minute or more per unit; the 3B model is roughly twice
-as fast. Measure on your machine with `python -m zdscan doctor --cpu` and pick the model accordingly.
+**Speed on CPU:** in the default `AGENT_MODE=full`, each function or script block gets 2-4 model calls
+(profile, audit, critic only if something was found, fix only if needed). All calls for one unit start
+with the same prompt prefix, so Ollama can reuse the already-processed code instead of reading it again.
+On a laptop CPU the 7B model can still need a minute or more per unit. If that is too slow, set
+`AGENT_MODE=fast` (one call per unit) or `MODEL=qwen2.5-coder:3b`. Measure first with
+`python -m zdscan doctor --cpu`.
 
 ### Fallback: chat model without the Function (no RAG)
 
@@ -109,10 +113,36 @@ python -m zdscan scan path --fast             # use qwen2.5-coder:3b
 python -m zdscan scan path --static-only      # deterministic rules only, no model
 python -m zdscan scan path --dry-run          # show how the code is split and ranked
 python -m zdscan scan path --no-rag           # compare: model without the knowledge base
+python -m zdscan scan path --agent fast       # one model call per unit instead of the full agent
 python bench/score.py bench/truth.json out/findings.json   # precision / recall on the bench
 ```
 
 On Windows use `py -3` instead of `python` if `python` is not on PATH.
+
+### Benchmarks
+
+`bench/zeroday/` holds 23 vulnerable functions and 19 safe twins in 8 languages (Python, JS, PHP, Java,
+C, Go, Bash, PowerShell). Most bugs have no classic dangerous-function name: a missing ownership check,
+a negative amount, validation before URL-decoding, a webhook check that accepts an empty signature,
+loose comparison, a check-then-act race, an off-by-one, a signed array index, and others.
+`bench/run_bench.py` runs several configurations and writes a comparison table:
+
+```bash
+python bench/run_bench.py --cpu                         # static | fast-norag | fast-rag | full-rag
+python bench/run_bench.py --bench textbook --cpu        # the 8 classic cases in tests/samples
+```
+
+| Config | What it shows |
+|---|---|
+| `static` | deterministic rules alone (they catch almost none of the zero-day cases, by design) |
+| `fast-norag` | the bare model, one call per unit, no knowledge base |
+| `fast-rag` | + retrieval |
+| `full-rag` | + agent steps (profile, critic, fix) |
+
+Put the resulting `out_bench/zeroday/summary.md` in the project report. The difference between
+`fast-norag` and `full-rag` is the evidence that the RAG + agent design, not model size, finds the bugs.
+To keep the benchmark honest, new cases should be written by a team member who did not write
+`rag/patterns.jsonl`, and the knowledge base must not be edited to match them.
 
 ---
 
@@ -124,19 +154,39 @@ code ─► split     functions, top-level script code, long functions in overla
                   PowerShell, Batch, Perl, Ruby, Lua...); unknown files are never skipped
      ─► rank      dangerous calls + attacker inputs + logic signals (auth, crypto, races)
      ─► context   callers of the function in the same file
-     ─► retrieve  BM25 over the knowledge base (rag/*.jsonl: MITRE CWE, hand-written
-                  secure-coding patterns, real CVE case studies)
-     ─► LLM audit 8-question checklist (inputs, interpreters, memory/sizes, validation order,
-                  access control & logic, crypto, resources, script pitfalls), JSON-schema
-                  output, exact evidence line required, suggested fix required
+  ┌─ agent (per unit; AGENT_MODE=full) ──────────────────────────────────────────────────
+  │  1 profile   LLM describes the unit: purpose, attacker inputs, sensitive operations,
+  │              existing checks, suspicions (short JSON)
+  │  2 retrieve  BM25 over code + profile -> 1 language catalog + 2 mistake-shape cards
+  │              + 1-2 concrete CWE/CVE examples (fixed slots)
+  │  3 audit     8-question checklist (inputs, interpreters, memory/sizes, validation
+  │              order, access control & logic, crypto, resources, script pitfalls);
+  │              JSON-schema output; exact evidence line and a fix required
+  │  4 critic    tries to refute each finding; it can drop one ONLY by quoting a guard
+  │              line that really exists in the code
+  │  5 fix       asks for a concrete fix if the audit left it vague
+  └──────────────────────────────────────────────────────────────────────────────────────
      ─► rules     deterministic high-precision source→sink rules (never removed by the LLM)
      ─► merge     LLM + rules, de-duplicated, sorted by severity -> Markdown / JSON report
 ```
 
 Why this catches zero-days with a small model: zero-days are new instances of old *mistake shapes*
 (trusting a length field, checking before decoding, a missing ownership check, a race between check
-and use). The checklist forces the model to ask those questions about every unit of code, and the
-retrieved knowledge shows concrete vulnerable / safe examples of the same shape.
+and use). The checklist forces the model to ask those questions about every unit of code, the
+profile step turns code into words that match the mistake-shape cards, and the retrieved cards show
+the exact question to ask plus a vulnerable and a safe example of the same shape.
+
+### Knowledge base (`rag/`)
+
+| File | Records | Content |
+|---|---|---|
+| `patterns.jsonl` | 51 | Hand-written **mistake-shape cards**: memory and size bugs, injection into any interpreter, check-then-decode, path/archive escapes, IDOR, missing authorization, client-side trust, mass assignment, business-quantity bugs, races, fail-open, broken auth logic, workflow skipping, loose comparison, prototype pollution, signature/MAC verification, timing, predictable tokens, crypto misuse, resource exhaustion, script pitfalls (quoting, rm on variables, eval, download-and-run, PATH trust, secrets in logs), batch and PowerShell injection, deserialization, LLM prompt injection. Each has a targeted question, a vulnerable and a safe example. |
+| `catalogs.jsonl` | 12 | Per-language lists of attacker inputs, dangerous calls and safer APIs (Python, JS/TS, PHP, Java, C, Go, C#, Bash, PowerShell, Batch, Ruby, Perl) |
+| `kb.jsonl` | 1,569 | MITRE CWE weaknesses and their demonstrative examples (hardware-design and documentation-only CWEs removed) |
+| `seed_kb.jsonl`, `cve_seed.jsonl` | 31 + 9 | Hand-written language-specific examples and real CVE case studies (Heartbleed, Shellshock, Log4Shell, ...) |
+
+Regenerate the cards with `python tools/seed_patterns.py`. Re-filter the CWE file with
+`python tools/build_kb.py --refilter rag/kb.jsonl`.
 
 Robustness against the scanner itself being attacked:
 - Code is placed between random `<<<CODE-xxxx` fences and the model is told that comments and strings
@@ -153,13 +203,14 @@ Robustness against the scanner itself being attacked:
 
 | Path | Contents |
 |---|---|
-| `zdscan/` | Engine: `splitter`, `rag`, `auditor` (prompt + parsing), `baseline` (rules), `llm` (Ollama client), `pipeline`, `report` |
+| `zdscan/` | Engine: `splitter`, `rag`, `auditor` (prompt + parsing), `agent` (profile, critic, fix), `baseline` (rules), `llm` (Ollama client), `pipeline`, `report` |
 | `openwebui/pipe_template.py` | Readable source of the Open WebUI Function (runs directly from the repo) |
 | `dist/zdscan_openwebui.py` | **Generated** single-file Function to paste into Open WebUI |
 | `openwebui/Modelfile` | **Generated** fallback model |
 | `rag/` | Knowledge base (JSONL) |
-| `tools/` | `build_owui.py` (builds `dist/` + Modelfile), `build_kb.py` (CWE XML → KB), `seed_kb.py`, `seed_cve.py` |
-| `bench/`, `tests/` | Benchmark truth set, sample vulnerable code, unit tests, fake Ollama for offline tests |
+| `tools/` | `build_owui.py` (builds `dist/` + Modelfile), `build_kb.py` (CWE XML → KB, `--refilter`), `seed_patterns.py` (cards + catalogs), `seed_kb.py`, `seed_cve.py` |
+| `bench/` | `zeroday/` (novel-bug benchmark + truth), `truth.json` (textbook cases), `score.py`, `run_bench.py` |
+| `tests/` | Unit tests, sample code, fake Ollama for offline tests |
 
 After changing anything in `zdscan/` or `rag/`, rebuild the deliverables:
 

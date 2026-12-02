@@ -88,16 +88,24 @@ def numbered(cand):
     return "\n".join(rows)
 
 
-def auditor_prompt(cand, reference="", nonce=None):
-    nonce = nonce or secrets.token_hex(4)
+def unit_prefix(cand, nonce):
+    """Identical opening for every agent step of one unit, so Ollama can reuse the cached prompt
+    prefix (system + code) and only evaluate the short step-specific tail on CPU."""
     where = f"{cand.name} (lines {cand.start}-{cand.end})" + (f", window {cand.part}" if cand.part else "")
     ctx = f"\nCONTEXT (not part of the code under review):\n{cand.context}\n" if cand.context else ""
+    return (f"Language: {cand.lang}\nFile: {cand.file}\nUnit: {where}\n{ctx}\n"
+            f"Code (line-numbered) between the fences:\n"
+            f"<<<CODE-{nonce}\n{numbered(cand)}\nCODE-{nonce}>>>\n")
+
+
+def auditor_prompt(cand, reference="", nonce=None, profile=""):
+    nonce = nonce or secrets.token_hex(4)
     ref = f"\n{reference}\n" if reference else ""
+    prof = (f"\nPROFILE OF THIS CODE (written in step 1; it may be incomplete or wrong, the code is "
+            f"authoritative):\n{profile}\n") if profile else ""
     return (
-        f"Language: {cand.lang}\nFile: {cand.file}\nUnit: {where}\n{ctx}\n"
-        f"Code (line-numbered) between the fences:\n"
-        f"<<<CODE-{nonce}\n{numbered(cand)}\nCODE-{nonce}>>>\n"
-        f"{ref}\n"
+        unit_prefix(cand, nonce) +
+        f"\nSTEP: AUDIT\n{prof}{ref}\n"
         "Work through this checklist silently for the code above:\n"
         f"{CHECKLIST}\n\n"
         "Rules:\n"
