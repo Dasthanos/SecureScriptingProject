@@ -8,8 +8,10 @@ Guarantees:
 """
 import json
 import os
+import secrets
 import time
 
+from . import agent
 from .splitter import split_path
 from .llm import Ollama, LLMError
 from .auditor import SYSTEM, RESPONSE_SCHEMA, auditor_prompt, parse_response, merge
@@ -25,19 +27,46 @@ def make_client(model, host=None, cpu_only=False):
     return Ollama(model, host=host, cpu_only=cpu_only, schema=RESPONSE_SCHEMA)
 
 
-def analyze_candidate(cand, client, store, model="", use_llm=True, do_verify=False):
-    """One unit of code -> (findings, info). info: llm_ok, error, dropped, bad_json, stats, warnings."""
-    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "stats": {},
-            "warnings": baseline.injection_warnings(cand)}
+AGENT_MODES = ("full", "fast")
+
+
+def analyze_candidate(cand, client, store, model="", use_llm=True, do_verify=False, mode="full"):
+    """One unit of code -> (findings, info).
+
+    mode "full": profile -> retrieve -> audit -> critic -> fix (agentic, 2-4 LLM calls per unit)
+    mode "fast": retrieve -> audit (1 LLM call per unit)
+    Deterministic rules always run and their findings are always kept.
+    info: llm_ok, error, dropped, bad_json, refuted, stats, steps {name: seconds}, warnings, profile."""
+    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "refuted": [], "stats": {},
+            "steps": {}, "profile": None, "warnings": baseline.injection_warnings(cand)}
     static = baseline.scan(cand)
     llm_findings = []
     if use_llm and client is not None:
-        ref = context_for(store, cand.code, lang=cand.lang, tags=cand.tags)
-        prompt = auditor_prompt(cand, reference=ref)
+        nonce = secrets.token_hex(4)
         try:
-            text, st = client.chat(SYSTEM, prompt)
+            prof_text = ""
+            if mode == "full":
+                t = time.time()
+                prof, _ = agent.profile(client, cand, nonce)
+                info["steps"]["profile"] = round(time.time() - t, 1)
+                info["profile"] = prof
+                prof_text = agent.profile_text(prof)
+            ref = context_for(store, cand.code, lang=cand.lang, tags=cand.tags, profile=prof_text)
+            t = time.time()
+            text, st = client.chat(SYSTEM, auditor_prompt(cand, reference=ref, nonce=nonce, profile=prof_text))
+            info["steps"]["audit"] = round(time.time() - t, 1)
             info["llm_ok"], info["stats"] = True, st
             llm_findings, info["dropped"], info["bad_json"] = parse_response(text, cand, model=model)
+            if mode == "full" and llm_findings:
+                t = time.time()
+                llm_findings, info["refuted"], _ = agent.critic(client, cand, nonce, llm_findings)
+                info["steps"]["critic"] = round(time.time() - t, 1)
+                todo = [f for f in llm_findings if agent.needs_fix(f)]
+                if todo:
+                    t = time.time()
+                    for f in todo[:3]:
+                        agent.fix(client, cand, nonce, f)
+                    info["steps"]["fix"] = round(time.time() - t, 1)
         except LLMError as e:
             info["error"] = str(e)
     findings = merge(llm_findings, static)
@@ -73,7 +102,8 @@ def scan(args, log=print):
     os.makedirs(args.out, exist_ok=True)
     jl = open(os.path.join(args.out, "findings.jsonl"), "w", encoding="utf-8")
 
-    findings, warnings = [], []
+    agent_mode = getattr(args, "agent", "full")
+    findings, warnings, refuted, step_time = [], [], [], {}
     scanned = llm_units = errors = consec = dropped = bad_json = 0
     llm_disabled_reason = "disabled by --static-only" if args.static_only else ""
     try:
@@ -82,9 +112,12 @@ def scan(args, log=print):
             over_time = args.time_limit and time.time() - t0 > args.time_limit
             use_llm = client is not None and not llm_disabled_reason and not over_budget and not over_time
             fs, info = analyze_candidate(cand, client, store, model=args.model, use_llm=use_llm,
-                                         do_verify=args.verify)
+                                         do_verify=args.verify, mode=agent_mode)
             scanned += 1
             warnings += info["warnings"]
+            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
+            for k, v in info["steps"].items():
+                step_time[k] = round(step_time.get(k, 0) + v, 1)
             if use_llm:
                 if info["error"]:
                     errors += 1
@@ -112,10 +145,11 @@ def scan(args, log=print):
     finally:
         jl.close()
         findings = dedupe(findings)
-        meta = dict(model=args.model if client else "-", scanned=scanned, llm_units=llm_units,
+        meta = dict(model=args.model if client else "-", agent=agent_mode if client else "-",
+                    scanned=scanned, llm_units=llm_units,
                     total=len(cands), errors=errors, dropped=dropped, bad_json=bad_json, rag=rag_info,
-                    llm_note=llm_disabled_reason, warnings=warnings, seconds=round(time.time() - t0, 1),
-                    lang_of={c.file: c.lang for c in cands})
+                    llm_note=llm_disabled_reason, warnings=warnings, refuted=refuted, step_seconds=step_time,
+                    seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         report.write_json(findings, os.path.join(args.out, "findings.json"))
         report.write_markdown(findings, meta, os.path.join(args.out, "report.md"))
         with open(os.path.join(args.out, "run.json"), "w") as f:

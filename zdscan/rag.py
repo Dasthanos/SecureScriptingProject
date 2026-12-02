@@ -40,13 +40,24 @@ def tokenize(text):
     return out
 
 
+KINDS = ("pattern", "example", "catalog")
+
+
+def kind_of(d):
+    return d.get("kind") or "example"
+
+
 class RagStore:
+    """BM25 over patterns + examples; catalogs are kept aside and looked up by language."""
+
     def __init__(self, docs, k1=1.5, b=0.75):
+        self.catalogs = {norm_lang(d.get("lang")): d for d in docs if kind_of(d) == "catalog"}
+        docs = [d for d in docs if kind_of(d) != "catalog"]
         self.docs, self.k1, self.b = docs, k1, b
         self.tf, self.dl, df = [], [], Counter()
         for d in docs:
             kw = " ".join(d.get("keywords", []))
-            text = " ".join([d.get("name", ""), d.get("name", ""), kw, kw,
+            text = " ".join([d.get("name", ""), d.get("name", ""), kw, kw, d.get("question", ""),
                              d.get("desc", ""), d.get("bad", "")])
             toks = tokenize(text)
             c = Counter(toks)
@@ -65,7 +76,7 @@ class RagStore:
                 docs += [json.loads(l) for l in f if l.strip()]
         return cls(docs)
 
-    def search(self, query, k=3, lang=None, tags=None, lang_boost=1.4, min_score=0.5):
+    def search(self, query, k=3, lang=None, tags=None, lang_boost=1.4, min_score=0.5, kinds=None):
         lang = norm_lang(lang)
         q = tokenize(query)
         if tags:
@@ -73,6 +84,8 @@ class RagStore:
         qc = Counter(q)
         scored = []
         for i, d in enumerate(self.docs):
+            if kinds and kind_of(d) not in kinds:
+                continue
             tf, dl, s = self.tf[i], self.dl[i], 0.0
             for t, qn in qc.items():
                 f = tf.get(t)
@@ -104,32 +117,62 @@ def _clip(s, n):
     return s if len(s) <= n else s[:n].rstrip() + " ..."
 
 
-def format_context(hits, max_chars=1800):
-    if not hits:
-        return ""
-    parts = ["REFERENCE KNOWLEDGE (known weakness patterns; use only if relevant):"]
-    for h in hits:
-        blk = [f"[{h.get('cwe', 'CWE-?')}] {h.get('name', '')}",
-               f"Why: {_clip(h.get('desc'), 260)}"]
+def _block(h):
+    if kind_of(h) == "pattern":
+        blk = [f"[PATTERN {h.get('cwe', 'CWE-?')}] {h.get('name', '')}",
+               f"Ask: {h.get('question', '')}",
+               f"Why: {_clip(h.get('desc'), 240)}"]
         if h.get("cves"):
             blk.append("Real cases: " + ", ".join(h["cves"][:3]))
         if h.get("bad"):
-            blk.append("Vulnerable pattern:\n" + _clip(h["bad"], 380))
+            blk.append("Vulnerable shape:\n" + _clip(h["bad"], 320))
         if h.get("good"):
-            blk.append("Safe pattern:\n" + _clip(h["good"], 380))
-        parts.append("\n".join(blk))
+            blk.append("Safe shape:\n" + _clip(h["good"], 240))
+        return "\n".join(blk)
+    blk = [f"[{h.get('cwe', 'CWE-?')}] {h.get('name', '')}",
+           f"Why: {_clip(h.get('desc'), 260)}"]
+    if h.get("cves"):
+        blk.append("Real cases: " + ", ".join(h["cves"][:3]))
+    if h.get("bad"):
+        blk.append("Vulnerable pattern:\n" + _clip(h["bad"], 380))
+    if h.get("good"):
+        blk.append("Safe pattern:\n" + _clip(h["good"], 300))
+    return "\n".join(blk)
+
+
+def format_context(hits, max_chars=2800, catalog=None):
+    if not hits and not catalog:
+        return ""
+    parts = ["REFERENCE KNOWLEDGE (known weakness shapes and examples; use only if the code really behaves this way):"]
+    if catalog:
+        parts.append(f"[LANGUAGE NOTES: {catalog.get('lang')}] {catalog.get('desc', '')}")
+    parts += [_block(h) for h in hits]
     return _clip("\n---\n".join(parts), max_chars)
 
 
-def context_for(store, code, lang=None, tags=None, k=3, max_chars=1800):
-    """Tek cagri: fonksiyon kodu -> prompt'a eklenecek metin. store None ise bos doner (--no-rag)."""
+def retrieve(store, code, lang=None, tags=None, profile="", n_patterns=2, k=3):
+    """Slot-based retrieval: up to n_patterns mistake-shape cards + examples, k hits in total.
+    'profile' is a natural-language description of the code (agent step 1); it matches the
+    wording of the pattern cards much better than raw identifiers do."""
+    query = code[:3000] + ("\n" + profile) * 2 if profile else code[:3000]
+    pats = store.search(query, k=n_patterns, lang=lang, tags=tags, kinds={"pattern"}, min_score=1.0)
+    exs = store.search(query, k=max(1, k - len(pats)), lang=lang, tags=tags, kinds={"example"})
+    return pats + exs
+
+
+def context_for(store, code, lang=None, tags=None, k=3, max_chars=2800, profile=""):
+    """One call: unit code -> text for the prompt. Empty if store is None (--no-rag)."""
     if store is None:
         return ""
-    return format_context(store.search(code[:3000], k=k, lang=lang, tags=tags), max_chars)
+    hits = retrieve(store, code, lang=lang, tags=tags, profile=profile, k=k)
+    return format_context(hits, max_chars, catalog=store.catalogs.get(norm_lang(lang)))
+
+
+KB_FILES = ("patterns.jsonl", "catalogs.jsonl", "seed_kb.jsonl", "cve_seed.jsonl", "kb.jsonl")
 
 
 def default_kb_paths(root="rag"):
-    return [p for p in (os.path.join(root, n) for n in ("kb.jsonl", "seed_kb.jsonl", "cve_seed.jsonl")) if os.path.exists(p)]
+    return [p for p in (os.path.join(root, n) for n in KB_FILES) if os.path.exists(p)]
 
 
 def load_default(root="rag"):
@@ -152,19 +195,22 @@ def _main(argv=None):
     store = RagStore.load(*paths)
     if a.stats:
         langs = Counter(norm_lang(d.get("lang")) or "-" for d in store.docs)
-        print(f"kayit: {store.N} | benzersiz CWE: {len({d.get('cwe') for d in store.docs})} "
-              f"| kodlu kayit: {sum(1 for d in store.docs if d.get('bad'))}")
-        print("diller:", dict(langs.most_common()))
-        print("kaynaklar:", dict(Counter(d.get("source", "-") for d in store.docs).most_common()))
+        print(f"records: {store.N} (+{len(store.catalogs)} language catalogs) | "
+              f"unique CWE: {len({d.get('cwe') for d in store.docs})} | "
+              f"with code: {sum(1 for d in store.docs if d.get('bad'))}")
+        print("kinds:", dict(Counter(kind_of(d) for d in store.docs).most_common()))
+        print("languages:", dict(langs.most_common()))
+        print("sources:", dict(Counter(d.get("source", "-") for d in store.docs).most_common()))
         return
     q = a.query
     if a.file:
         q += open(a.file, encoding="utf-8", errors="ignore").read()
         a.lang = a.lang or EXT_LANG.get(os.path.splitext(a.file)[1].lower())
-    hits = store.search(q, k=a.k, lang=a.lang)
+    a.lang = norm_lang(a.lang)
+    hits = retrieve(store, q, lang=a.lang, k=a.k)
     for h in hits:
-        print(f"{h['score']:7.2f}  {h['cwe']:8} {h['name']}  ({h.get('lang') or '-'})")
-    print("\n" + format_context(hits))
+        print(f"{h['score']:7.2f}  {kind_of(h):8} {h['cwe']:9} {h['name']}  ({h.get('lang') or '-'})")
+    print("\n" + format_context(hits, catalog=store.catalogs.get(a.lang)))
 
 
 if __name__ == "__main__":

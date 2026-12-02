@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings or bash fails on Linux/WSL ($'\r': command not found)
+*.sh    text eol=lf
+# The deliverable is binary; never touch its bytes
+*.zip   binary

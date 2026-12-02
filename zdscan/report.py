@@ -37,10 +37,14 @@ def render_markdown(findings, meta, title="zdscan security report"):
     L = [f"# {title}", "",
          f"- **Findings:** {len(fs)} (critical {counts['critical']}, high {counts['high']}, "
          f"medium {counts['medium']}, low {counts['low']})",
-         f"- **Model:** `{meta.get('model')}` | units analyzed: {meta.get('scanned')}/{meta.get('total')} "
-         f"(with LLM: {meta.get('llm_units', '-')}) | time: {meta.get('seconds')} s | RAG: {meta.get('rag')}",
-         f"- Hallucinated findings dropped: {meta.get('dropped')} | invalid JSON answers: {meta.get('bad_json')} "
+         f"- **Model:** `{meta.get('model')}` (agent: {meta.get('agent', '-')}) | units analyzed: "
+         f"{meta.get('scanned')}/{meta.get('total')} (with LLM: {meta.get('llm_units', '-')}) | "
+         f"time: {meta.get('seconds')} s | RAG: {meta.get('rag')}",
+         f"- Hallucinated findings dropped: {meta.get('dropped')} | refuted by critic: "
+         f"{len(meta.get('refuted') or [])} | invalid JSON answers: {meta.get('bad_json')} "
          f"| LLM errors: {meta.get('errors')}"]
+    if meta.get("step_seconds"):
+        L.append("- Time per agent step: " + ", ".join(f"{k} {v} s" for k, v in meta["step_seconds"].items()))
     if meta.get("llm_note"):
         L.append(f"- **Note:** {meta['llm_note']}.")
     if meta.get("warnings"):
@@ -61,6 +65,11 @@ def render_markdown(findings, meta, title="zdscan security report"):
               f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]
         if f.fix:
             L += ["**Suggested fix:**", "", fence(f.fix, lang), ""]
+    if meta.get("refuted"):
+        L += ["---", "", "<details><summary>Candidate findings refuted by the critic step "
+              f"({len(meta['refuted'])})</summary>", ""]
+        L += [f"- {safe_text(r)}" for r in meta["refuted"][:30]]
+        L += ["", "</details>", ""]
     return "\n".join(L)
 
 

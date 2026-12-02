@@ -59,13 +59,15 @@ class Ollama:
     def running(self):
         return self._req("/api/ps", timeout=10).get("models", [])
 
-    def chat(self, system, prompt, num_predict=None):
-        """-> (text, stats). Output is forced to JSON (schema if supported, else format=json)."""
+    def chat(self, system, prompt, num_predict=None, fmt=None):
+        """-> (text, stats). Output is forced to JSON: the given schema (fmt) or the client's
+        default schema if the server supports structured outputs, else format=json."""
         options = {"temperature": self.temperature, "num_ctx": self.num_ctx,
                    "num_predict": num_predict or self.num_predict}
         if self.cpu_only:
             options["num_gpu"] = 0
-        payload = {"model": self.model, "stream": False, "format": self.schema or "json",
+        schema = (fmt or self.schema) if self.schema is not None else None
+        payload = {"model": self.model, "stream": False, "format": schema or "json",
                    "messages": [{"role": "system", "content": system},
                                 {"role": "user", "content": prompt}],
                    "options": options}
@@ -81,5 +83,7 @@ class Ollama:
         text = (j.get("message") or {}).get("content", "")
         ec, ed = j.get("eval_count", 0), j.get("eval_duration", 0)
         pc, pd = j.get("prompt_eval_count", 0), j.get("prompt_eval_duration", 0)
+        # prompt_eval_count only counts tokens that were NOT served from Ollama's prefix cache
         return text, {"tokens": ec, "tok_per_s": round(ec / (ed / 1e9), 1) if ed else 0.0,
-                      "prompt_tokens": pc, "prompt_tok_per_s": round(pc / (pd / 1e9), 1) if pd else 0.0}
+                      "prompt_tokens": pc, "prompt_tok_per_s": round(pc / (pd / 1e9), 1) if pd else 0.0,
+                      "seconds": round(j.get("total_duration", 0) / 1e9, 1)}

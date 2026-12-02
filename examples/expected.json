@@ -1,0 +1,13 @@
+{
+ "_about": "What the example run must detect. Used by TUTORIAL.md and bench/score.py.",
+ "vulnerable": [
+  {"file": "invoice_service.py", "function": "get_invoice", "cwe": ["CWE-639", "CWE-862", "CWE-284", "CWE-285", "CWE-863"]},
+  {"file": "invoice_service.py", "function": "send_credit", "cwe": ["CWE-1284", "CWE-20", "CWE-840", "CWE-191"]},
+  {"file": "invoice_service.py", "function": "export_pdf", "cwe": ["CWE-78", "CWE-77", "CWE-88"]},
+  {"file": "cleanup.sh", "function": "purge_customer", "cwe": ["CWE-73", "CWE-22", "CWE-78", "CWE-88"]},
+  {"file": "cleanup.sh", "function": "install_tool", "cwe": ["CWE-494", "CWE-829", "CWE-319"]}
+ ],
+ "safe": [
+  {"file": "invoice_service.py", "function": "get_invoice_safe"}
+ ]
+}

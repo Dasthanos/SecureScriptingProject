@@ -3,7 +3,7 @@
     python tools/build_owui.py
 
 Writes:
-  dist/zdscan_openwebui.py   single-file Open WebUI Pipe Function (engine + knowledge base inside)
+  openwebui/zdscan_openwebui.py   single-file Open WebUI Pipe Function (engine + knowledge base inside)
   openwebui/Modelfile        fallback chat model with the audit checklist baked in (no RAG)
 
 The engine modules are embedded as readable string literals (not obfuscated), so the grader
@@ -20,8 +20,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "verifier", "report", "pipeline"]
-KB_FILES = ["kb.jsonl", "seed_kb.jsonl", "cve_seed.jsonl"]
+ORDER = ["schema", "rag", "splitter", "baseline", "llm", "auditor", "agent", "verifier", "report", "pipeline"]
+KB_FILES = ["patterns.jsonl", "catalogs.jsonl", "seed_kb.jsonl", "cve_seed.jsonl", "kb.jsonl"]
 
 
 def literal(src):
@@ -59,8 +59,7 @@ def build_pipe():
     assert n1 == 1 and n2 == 1, "markers not found in pipe_template.py"
     out = out.replace("# This template runs directly from the repository",
                       "# GENERATED FILE (tools/build_owui.py). The template runs directly from the repository", 1)
-    os.makedirs(os.path.join(ROOT, "dist"), exist_ok=True)
-    path = os.path.join(ROOT, "dist", "zdscan_openwebui.py")
+    path = os.path.join(ROOT, "openwebui", "zdscan_openwebui.py")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(out)
     compile(out, path, "exec")
