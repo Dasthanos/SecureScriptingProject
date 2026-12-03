@@ -61,17 +61,18 @@ Do this once while connected to the internet. After that, everything runs offlin
 | What | Size | Needed for |
 |---|---|---|
 | Ollama | ~1 GB | always |
-| Model `qwen2.5-coder:7b` (recommended) | ~4.7 GB, 8 GB RAM | best detection quality |
-| Model `qwen2.5-coder:3b` (faster) | ~1.9 GB | slow CPUs or quick runs |
+| Model `qwen2.5-coder:7b` (**required for zero-day detection**) | ~4.7 GB, 8 GB RAM | all scans |
+| Model `qwen2.5-coder:3b` (optional) | ~1.9 GB | quick pipeline checks only: in our tests it found the rule-detectable bugs but **missed the zero-day logic bugs** that the 7B finds |
 | Python 3.9+ | - | command line (Option A optional, Option B yes) |
 | Docker + Open WebUI image | ~4 GB | Open WebUI only |
 
 ```bash
 ollama pull qwen2.5-coder:7b
-ollama pull qwen2.5-coder:3b
+ollama pull qwen2.5-coder:3b      # optional
 ```
 
-Both are Qwen-family models, Q4_K_M quantized, and run on CPU.
+Both are Qwen-family models (architecture `qwen2`, 7.6B and 3.1B parameters), Q4_K_M quantized, and run on
+CPU. Check with `ollama show qwen2.5-coder:7b`.
 
 **Moving the model to a machine with no internet:** copy Ollama's model folder from a prepared
 machine (`~/.ollama/models` on Linux/WSL, `%USERPROFILE%\.ollama\models` on Windows) to the same place on
@@ -119,7 +120,7 @@ service name, for example `http://ollama:11434`.
 | Valve | Default | Meaning |
 |---|---|---|
 | `OLLAMA_URL` | Open WebUI's `OLLAMA_BASE_URL` | Ollama as seen from inside the container |
-| `MODEL` | `qwen2.5-coder:7b` | any Ollama model tag, e.g. `qwen2.5-coder:3b` |
+| `MODEL` | `qwen2.5-coder:7b` | any Ollama model tag; keep the 7B for real scans (the 3B misses zero-day logic bugs) |
 | `USE_RAG` | on | add retrieved knowledge to every prompt |
 | `AGENT_MODE` | `full` | `full`: profile → retrieve → audit → critic → fix; `fast`: one model call per unit |
 | `MAX_LLM_UNITS` | 40 | max functions/blocks sent to the model per message (the rest get the rules only) |
@@ -295,7 +296,7 @@ Faster variants for slow machines:
 
 ```bash
 python3 -m zdscan scan examples --cpu --agent fast --out out_fast         # one model call per unit
-python3 -m zdscan scan examples --cpu --fast --out out_3b                  # qwen2.5-coder:3b
+python3 -m zdscan scan examples --cpu --fast --out out_3b                  # 3B: pipeline check only
 python3 -m zdscan scan examples --static-only --out out_static             # rules only, instant
 ```
 
@@ -368,8 +369,10 @@ For every function or script block (a "unit"):
 3. **Audit**: the model answers an 8-question checklist (inputs, interpreters, memory/sizes, validation
    order, access control and logic, crypto, resources, script pitfalls). It must quote the exact
    vulnerable line and give a fix. Answers whose line is not in the code are discarded.
-4. **Critic**: a second pass tries to refute each finding. It can remove a finding only by quoting a
-   guarding line that really exists in the code.
+4. **Critic**: a second pass tries to refute each finding. It never deletes one, because a missed
+   vulnerability is worse than a false alarm. If it quotes a guarding line that really exists in the code,
+   the finding is marked *disputed*: lower confidence, listed at the end of the report under
+   "Disputed by the critic: review manually", together with the critic's reason.
 5. **Fix**: if a fix is vague, the model is asked for corrected code.
 6. **Rules + merge**: deterministic rules run on every unit. Their findings are always kept, and the
    result is a sorted Markdown/JSON report.
@@ -415,7 +418,7 @@ The results must be the same. The only network connection zdscan makes is to the
 | `Cannot reach Ollama at http://127.0.0.1:11434` | start Ollama (`ollama serve` / `systemctl start ollama`), or pass `--host http://<ip>:11434` |
 | `model ... is not installed` | `ollama pull qwen2.5-coder:7b`, or `--model` / the `MODEL` valve |
 | Open WebUI: "cannot reach Ollama" in the report | fix the `OLLAMA_URL` valve (A2 / B5); the report still contains the rule findings |
-| Very slow | `--agent fast`, `--fast` (3B), or `AGENT_MODE=fast` / `MODEL=qwen2.5-coder:3b` in the valves |
+| Very slow | `--agent fast` / `AGENT_MODE=fast` (one model call per unit). Switching to the 3B is faster still but misses zero-day logic bugs |
 | `python3: command not found` (Windows) | use `py -3` |
 | Report says "only N of M units were sent to the LLM" | raise `MAX_LLM_UNITS` / `TIME_LIMIT_SECONDS` |
 | Scripts fail with `$'\r': command not found` in WSL | the file has Windows line endings: `sed -i 's/\r$//' file.sh` |

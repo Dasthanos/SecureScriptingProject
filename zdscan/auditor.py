@@ -151,6 +151,16 @@ def _norm(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
 
+# A line that only assigns a literal (string without interpolation, number, absolute path, boolean)
+# carries no attacker input, so a model finding on it is a hallucination. Hard-coded secrets are
+# the exception: the literal itself is the problem (and the deterministic rules report those).
+_CONSTANT_ASSIGNMENT = re.compile(
+    r"""^\s*(?:(?:export|readonly|local|declare|const|let|var|final|static|private|public|protected)\s+)*"""
+    r"""[A-Za-z_$][\w$.]*\s*:?=\s*"""
+    r"""(?:"[^"$`\\{}]*"|'[^'{}]*'|-?\d+(?:\.\d+)?|/[\w./-]*|true|false|True|False|None|null)\s*;?\s*$""")
+_SECRET_CWES = {"CWE-798", "CWE-259", "CWE-321", "CWE-547", "CWE-1391", "CWE-1392", "CWE-1393", "CWE-1394"}
+
+
 def parse_response(text, cand, model=""):
     """-> (findings, dropped, bad_json)"""
     obj = _json_obj(text)
@@ -170,6 +180,9 @@ def parse_response(text, cand, model=""):
             continue
         m = re.search(r"(\d+)", str(it.get("cwe", "")))
         cwe = f"CWE-{m.group(1)}" if m else "CWE-unknown"
+        if _CONSTANT_ASSIGNMENT.match(lines[idx]) and cwe not in _SECRET_CWES:
+            dropped += 1                      # a constant has no attacker input
+            continue
         sev = str(it.get("severity", "medium")).lower()
         try:
             conf = max(0.0, min(1.0, float(it.get("confidence", 0.5))))
@@ -200,6 +213,7 @@ def merge(llm_findings, static_findings):
         f = by_line.get(s.line)
         if f is not None:
             f.detector = "llm+static"
+            f.disputed = ""                   # a deterministic rule confirms the line
             f.confidence = max(f.confidence, s.confidence)
             f.fix = f.fix or s.fix
             if SEVERITIES.index(s.severity) > SEVERITIES.index(f.severity):

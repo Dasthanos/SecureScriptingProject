@@ -165,7 +165,8 @@ class Pipe:
                                 description="Ollama URL as seen from the Open WebUI container "
                                             "(default: Open WebUI's own OLLAMA_BASE_URL).")
         MODEL: str = Field(default="qwen2.5-coder:7b",
-                           description="Ollama model tag. Faster alternative: qwen2.5-coder:3b")
+                           description="Ollama model tag. Keep the 7B for real scans; "
+                                       "qwen2.5-coder:3b is faster but misses zero-day logic bugs.")
         USE_RAG: bool = Field(default=True, description="Add retrieved CWE/OWASP/CVE knowledge to each prompt.")
         AGENT_MODE: str = Field(default="full",
                                 description="full: profile -> retrieve -> audit -> critic -> fix; "
@@ -233,7 +234,7 @@ class Pipe:
             llm_note = f"cannot reach Ollama at {v.OLLAMA_URL} ({e}); check the OLLAMA_URL valve"
 
         mode = v.AGENT_MODE if v.AGENT_MODE in eng.pipeline.AGENT_MODES else "full"
-        findings, warnings, refuted, step_time = [], [], [], {}
+        findings, warnings, step_time = [], [], {}
         llm_units = errors = consec = dropped = bad_json = 0
         for i, cand in enumerate(cands, 1):
             use_llm = (not llm_note and llm_units < v.MAX_LLM_UNITS
@@ -244,7 +245,6 @@ class Pipe:
                                                v.MODEL, use_llm, mode)
             findings += fs
             warnings += info["warnings"]
-            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
             for k, sec in info["steps"].items():
                 step_time[k] = round(step_time.get(k, 0) + sec, 1)
             if use_llm:
@@ -263,7 +263,7 @@ class Pipe:
             llm_note += "; affected units were checked with deterministic rules only"
         findings = eng.pipeline.dedupe(findings)
         meta = dict(model=v.MODEL, agent=mode, scanned=len(cands), total=len(cands), llm_units=llm_units,
-                    errors=errors, dropped=dropped, bad_json=bad_json, refuted=refuted, step_seconds=step_time,
+                    errors=errors, dropped=dropped, bad_json=bad_json, step_seconds=step_time,
                     rag=f"{store.N} records" if store else "off", llm_note=llm_note, warnings=warnings,
                     seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         if llm_units < len(cands) and not llm_note:

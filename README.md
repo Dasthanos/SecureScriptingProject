@@ -15,7 +15,7 @@ small local model in **Ollama** and plugs into **Open WebUI**. Detection quality
 
 | | |
 |---|---|
-| Model | `qwen2.5-coder:7b` (recommended) or `qwen2.5-coder:3b`, Qwen family, Q4 quantized, CPU only |
+| Model | `qwen2.5-coder:7b` (Qwen family, 7.6B parameters, Q4_K_M quantized, CPU only). The 3B variant runs the pipeline faster but misses the zero-day logic bugs. |
 | Runtime | Ollama (+ Open WebUI in Docker), or Ubuntu on WSL; Python 3.9+ standard library only |
 | Network | none at run time; the only connection is to the local Ollama URL |
 | Languages scanned | Python, JavaScript/TypeScript, PHP, Java, C/C++, C#, Go, Rust, Kotlin, Bash, PowerShell, Batch, Perl, Ruby, Lua, others as plain text |
@@ -90,7 +90,8 @@ code ─► split ─► rank ─► for each function / script block:
           1 profile   the model describes inputs, sensitive operations, existing checks
           2 retrieve  knowledge base: language catalog + 2 mistake-shape cards + CWE/CVE examples
           3 audit     8-question checklist, exact evidence line and a fix are required
-          4 critic    tries to refute each finding; may drop one only by quoting a real guard line
+          4 critic    tries to refute each finding; never deletes one, marks it "disputed" if it
+                      can quote a real guard line (listed separately for manual review)
           5 fix       asks for corrected code when the fix is vague
         + deterministic rules (always kept) ─► merged, sorted Markdown / JSON report
 ```

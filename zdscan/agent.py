@@ -5,9 +5,9 @@
                 the mistake-shape cards far better than raw identifiers) and shown to the auditor.
     2. RETRIEVE rag.context_for(..., profile=...)
     3. AUDIT    auditor.auditor_prompt (checklist, evidence line, fix)
-    4. CRITIC   tries to refute each LLM finding. A finding is dropped ONLY if the critic quotes a
-                guard line that really exists in the code; otherwise it is kept (confidence adjusted).
-                Deterministic findings never go through the critic.
+    4. CRITIC   tries to refute each LLM finding. It never deletes one: if it quotes a guard line that
+                really exists in the code, the finding is marked "disputed" (lower confidence, listed
+                separately for manual review). Deterministic findings never go through the critic.
     5. FIX      asks for a concrete fix only when the audit left the fix empty or vague.
 
 All prompts start with the same system message and auditor.unit_prefix(cand, nonce), so Ollama
@@ -80,7 +80,9 @@ def critic_prompt(cand, nonce, findings):
             "Mark a finding false_positive ONLY if (a) a specific line in the code prevents the attack "
             "(validation, bound check, escaping, parameterization, ownership or role check, lock), or (b) the "
             "data clearly cannot be influenced by an attacker. In case (a) copy that guarding line exactly into "
-            "guard_line. If you are unsure, the verdict is real.\n\n" + "\n".join(items) + "\n\n"
+            "guard_line. The reported line may itself be the check that blocks the attack (for example it compares "
+            "the owner with the current user or validates a bound): then it is false_positive and guard_line is "
+            "that line. If you are unsure, the verdict is real.\n\n" + "\n".join(items) + "\n\n"
             'Return JSON: {"verdicts":[{"id":1,"verdict":"real|false_positive","guard_line":"<exact line or empty>",'
             '"reason":"<short>"}]}')
 
@@ -135,8 +137,23 @@ def _line_in_code(text, cand):
     return None
 
 
+_CHECK_LINE = re.compile(r"^\s*(\}\s*)?(else\s+if|elif|if|unless|assert|require|guard|when)\b", re.I)
+
+
+def _guard_ok(guard, f, cand):
+    """A quoted guard refutes a finding if it is another line of the code, or if the reported line
+    is itself the check (the model flagged the guard instead of a missing one)."""
+    if guard is None:
+        return False
+    if guard != f.line:
+        return True
+    return bool(_CHECK_LINE.match(cand.code.split("\n")[guard - cand.start]))
+
+
 def critic(client, cand, nonce, findings):
-    """-> (kept, refuted, stats). Only a verifiable guard line can remove a finding."""
+    """-> (findings, disputed, stats). The critic never deletes a finding: a missed vulnerability
+    costs far more than a false alarm. If it quotes a guard line that really exists, the finding is
+    marked disputed (lower confidence, shown separately for manual review with the critic's reason)."""
     if not findings:
         return findings, [], {}
     obj, st = _chat(client, critic_prompt(cand, nonce, findings), CRITIC_SCHEMA, "critic")
@@ -146,24 +163,23 @@ def critic(client, cand, nonce, findings):
             verdicts[int(v.get("id"))] = v
         except (TypeError, ValueError):
             continue
-    kept, refuted = [], []
+    disputed = []
     for i, f in enumerate(findings, 1):
         v = verdicts.get(i)
         if not v:
-            kept.append(f)
             continue
         if str(v.get("verdict")).lower() == "false_positive":
             guard = _line_in_code(v.get("guard_line", ""), cand)
-            if guard is not None and guard != f.line:
-                f.explanation = (f.explanation + f" [critic: refuted by line {guard}: "
-                                 f"{str(v.get('reason', ''))[:160]}]").strip()
-                refuted.append(f)
-                continue
-            f.confidence = round(f.confidence * 0.7, 2)          # doubted, but no proof
+            if _guard_ok(guard, f, cand):
+                f.disputed = (f"line {guard} may already prevent this: "
+                              f"{str(v.get('reason', '')).strip()[:200]}")
+                f.confidence = round(f.confidence * 0.5, 2)
+                disputed.append(f)
+            else:
+                f.confidence = round(f.confidence * 0.7, 2)      # doubted, but no proof
         else:
             f.confidence = round(min(1.0, f.confidence + 0.1), 2)
-        kept.append(f)
-    return kept, refuted, st
+    return findings, disputed, st
 
 
 def needs_fix(f):

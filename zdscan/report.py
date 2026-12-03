@@ -31,17 +31,33 @@ def fence(code, lang=""):
     return f"{ticks}{lang}\n{code}\n{ticks}"
 
 
+def _finding_block(i, f, lang):
+    L = [f"## {i}. [{f.severity.upper()}] {f.cwe}: {safe_text(f.title)}",
+         f"`{os.path.basename(f.file)}:{f.line}` in `{f.function}` | confidence {f.confidence:.2f} | "
+         f"detected by: {_DETECTOR.get(f.detector, f.detector)}",
+         "", fence(f.evidence, lang), ""]
+    if f.disputed:
+        L += [f"**Critic:** {safe_text(f.disputed)}", ""]
+    L += [f"**Attack path:** {safe_text(f.attacker_path)}", "",
+          f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]
+    if f.fix:
+        L += ["**Suggested fix:**", "", fence(f.fix, lang), ""]
+    return L
+
+
 def render_markdown(findings, meta, title="zdscan security report"):
-    fs = sort_findings(findings)
-    counts = {s: sum(1 for f in fs if f.severity == s) for s in _SEV}
+    all_fs = sort_findings(findings)
+    fs = [f for f in all_fs if not f.disputed]
+    disputed = [f for f in all_fs if f.disputed]
+    counts = {s: sum(1 for f in all_fs if f.severity == s) for s in _SEV}
     L = [f"# {title}", "",
-         f"- **Findings:** {len(fs)} (critical {counts['critical']}, high {counts['high']}, "
-         f"medium {counts['medium']}, low {counts['low']})",
+         f"- **Findings:** {len(all_fs)} (critical {counts['critical']}, high {counts['high']}, "
+         f"medium {counts['medium']}, low {counts['low']})"
+         + (f", of which {len(disputed)} disputed by the critic (listed at the end)" if disputed else ""),
          f"- **Model:** `{meta.get('model')}` (agent: {meta.get('agent', '-')}) | units analyzed: "
          f"{meta.get('scanned')}/{meta.get('total')} (with LLM: {meta.get('llm_units', '-')}) | "
          f"time: {meta.get('seconds')} s | RAG: {meta.get('rag')}",
-         f"- Hallucinated findings dropped: {meta.get('dropped')} | refuted by critic: "
-         f"{len(meta.get('refuted') or [])} | invalid JSON answers: {meta.get('bad_json')} "
+         f"- Hallucinated findings dropped: {meta.get('dropped')} | invalid JSON answers: {meta.get('bad_json')} "
          f"| LLM errors: {meta.get('errors')}"]
     if meta.get("step_seconds"):
         L.append("- Time per agent step: " + ", ".join(f"{k} {v} s" for k, v in meta["step_seconds"].items()))
@@ -52,23 +68,17 @@ def render_markdown(findings, meta, title="zdscan security report"):
                   "(possible attempt to manipulate this scanner). It was treated as data and ignored:"]
         L += [f"> - `{safe_text(w)}`" for w in meta["warnings"][:10]]
     L.append("")
-    if not fs:
+    if not all_fs:
         L += ["No vulnerabilities were found in the analyzed code.", ""]
+    lang_of = meta.get("lang_of", {})
     for i, f in enumerate(fs, 1):
-        lang = meta.get("lang_of", {}).get(f.file, "")
-        L += [f"## {i}. [{f.severity.upper()}] {f.cwe}: {safe_text(f.title)}",
-              f"`{os.path.basename(f.file)}:{f.line}` in `{f.function}` | confidence {f.confidence:.2f} | "
-              f"detected by: {_DETECTOR.get(f.detector, f.detector)}",
-              "", fence(f.evidence, lang), "",
-              f"**Attack path:** {safe_text(f.attacker_path)}", "",
-              f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]
-        if f.fix:
-            L += ["**Suggested fix:**", "", fence(f.fix, lang), ""]
-    if meta.get("refuted"):
-        L += ["---", "", "<details><summary>Candidate findings refuted by the critic step "
-              f"({len(meta['refuted'])})</summary>", ""]
-        L += [f"- {safe_text(r)}" for r in meta["refuted"][:30]]
-        L += ["", "</details>", ""]
+        L += _finding_block(i, f, lang_of.get(f.file, ""))
+    if disputed:
+        L += ["---", "", "# Disputed by the critic: review manually", "",
+              "The critic step pointed to a line that may already prevent these. They are kept because a "
+              "missed vulnerability is worse than a false alarm.", ""]
+        for i, f in enumerate(disputed, len(fs) + 1):
+            L += _finding_block(i, f, lang_of.get(f.file, ""))
     return "\n".join(L)
 
 

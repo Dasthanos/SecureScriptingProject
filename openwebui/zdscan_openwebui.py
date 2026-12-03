@@ -82,6 +82,7 @@ class Finding:
     model: str = ""
     fix: str = ""          # suggested secure fix (code or a precise change)
     detector: str = "llm"  # llm | static | llm+static
+    disputed: str = ""     # set by the critic step: why it thinks this may be a false positive
 
     def to_dict(self):
         return asdict(self)
@@ -1350,6 +1351,16 @@ def _norm(s):
     return re.sub(r"\\s+", " ", s or "").strip()
 
 
+# A line that only assigns a literal (string without interpolation, number, absolute path, boolean)
+# carries no attacker input, so a model finding on it is a hallucination. Hard-coded secrets are
+# the exception: the literal itself is the problem (and the deterministic rules report those).
+_CONSTANT_ASSIGNMENT = re.compile(
+    r"""^\\s*(?:(?:export|readonly|local|declare|const|let|var|final|static|private|public|protected)\\s+)*"""
+    r"""[A-Za-z_$][\\w$.]*\\s*:?=\\s*"""
+    r"""(?:"[^"$`\\\\{}]*"|'[^'{}]*'|-?\\d+(?:\\.\\d+)?|/[\\w./-]*|true|false|True|False|None|null)\\s*;?\\s*$""")
+_SECRET_CWES = {"CWE-798", "CWE-259", "CWE-321", "CWE-547", "CWE-1391", "CWE-1392", "CWE-1393", "CWE-1394"}
+
+
 def parse_response(text, cand, model=""):
     """-> (findings, dropped, bad_json)"""
     obj = _json_obj(text)
@@ -1369,6 +1380,9 @@ def parse_response(text, cand, model=""):
             continue
         m = re.search(r"(\\d+)", str(it.get("cwe", "")))
         cwe = f"CWE-{m.group(1)}" if m else "CWE-unknown"
+        if _CONSTANT_ASSIGNMENT.match(lines[idx]) and cwe not in _SECRET_CWES:
+            dropped += 1                      # a constant has no attacker input
+            continue
         sev = str(it.get("severity", "medium")).lower()
         try:
             conf = max(0.0, min(1.0, float(it.get("confidence", 0.5))))
@@ -1399,6 +1413,7 @@ def merge(llm_findings, static_findings):
         f = by_line.get(s.line)
         if f is not None:
             f.detector = "llm+static"
+            f.disputed = ""                   # a deterministic rule confirms the line
             f.confidence = max(f.confidence, s.confidence)
             f.fix = f.fix or s.fix
             if SEVERITIES.index(s.severity) > SEVERITIES.index(f.severity):
@@ -1414,9 +1429,9 @@ def merge(llm_findings, static_findings):
                 the mistake-shape cards far better than raw identifiers) and shown to the auditor.
     2. RETRIEVE rag.context_for(..., profile=...)
     3. AUDIT    auditor.auditor_prompt (checklist, evidence line, fix)
-    4. CRITIC   tries to refute each LLM finding. A finding is dropped ONLY if the critic quotes a
-                guard line that really exists in the code; otherwise it is kept (confidence adjusted).
-                Deterministic findings never go through the critic.
+    4. CRITIC   tries to refute each LLM finding. It never deletes one: if it quotes a guard line that
+                really exists in the code, the finding is marked "disputed" (lower confidence, listed
+                separately for manual review). Deterministic findings never go through the critic.
     5. FIX      asks for a concrete fix only when the audit left the fix empty or vague.
 
 All prompts start with the same system message and auditor.unit_prefix(cand, nonce), so Ollama
@@ -1489,7 +1504,9 @@ def critic_prompt(cand, nonce, findings):
             "Mark a finding false_positive ONLY if (a) a specific line in the code prevents the attack "
             "(validation, bound check, escaping, parameterization, ownership or role check, lock), or (b) the "
             "data clearly cannot be influenced by an attacker. In case (a) copy that guarding line exactly into "
-            "guard_line. If you are unsure, the verdict is real.\\n\\n" + "\\n".join(items) + "\\n\\n"
+            "guard_line. The reported line may itself be the check that blocks the attack (for example it compares "
+            "the owner with the current user or validates a bound): then it is false_positive and guard_line is "
+            "that line. If you are unsure, the verdict is real.\\n\\n" + "\\n".join(items) + "\\n\\n"
             'Return JSON: {"verdicts":[{"id":1,"verdict":"real|false_positive","guard_line":"<exact line or empty>",'
             '"reason":"<short>"}]}')
 
@@ -1544,8 +1561,23 @@ def _line_in_code(text, cand):
     return None
 
 
+_CHECK_LINE = re.compile(r"^\\s*(\\}\\s*)?(else\\s+if|elif|if|unless|assert|require|guard|when)\\b", re.I)
+
+
+def _guard_ok(guard, f, cand):
+    """A quoted guard refutes a finding if it is another line of the code, or if the reported line
+    is itself the check (the model flagged the guard instead of a missing one)."""
+    if guard is None:
+        return False
+    if guard != f.line:
+        return True
+    return bool(_CHECK_LINE.match(cand.code.split("\\n")[guard - cand.start]))
+
+
 def critic(client, cand, nonce, findings):
-    """-> (kept, refuted, stats). Only a verifiable guard line can remove a finding."""
+    """-> (findings, disputed, stats). The critic never deletes a finding: a missed vulnerability
+    costs far more than a false alarm. If it quotes a guard line that really exists, the finding is
+    marked disputed (lower confidence, shown separately for manual review with the critic's reason)."""
     if not findings:
         return findings, [], {}
     obj, st = _chat(client, critic_prompt(cand, nonce, findings), CRITIC_SCHEMA, "critic")
@@ -1555,24 +1587,23 @@ def critic(client, cand, nonce, findings):
             verdicts[int(v.get("id"))] = v
         except (TypeError, ValueError):
             continue
-    kept, refuted = [], []
+    disputed = []
     for i, f in enumerate(findings, 1):
         v = verdicts.get(i)
         if not v:
-            kept.append(f)
             continue
         if str(v.get("verdict")).lower() == "false_positive":
             guard = _line_in_code(v.get("guard_line", ""), cand)
-            if guard is not None and guard != f.line:
-                f.explanation = (f.explanation + f" [critic: refuted by line {guard}: "
-                                 f"{str(v.get('reason', ''))[:160]}]").strip()
-                refuted.append(f)
-                continue
-            f.confidence = round(f.confidence * 0.7, 2)          # doubted, but no proof
+            if _guard_ok(guard, f, cand):
+                f.disputed = (f"line {guard} may already prevent this: "
+                              f"{str(v.get('reason', '')).strip()[:200]}")
+                f.confidence = round(f.confidence * 0.5, 2)
+                disputed.append(f)
+            else:
+                f.confidence = round(f.confidence * 0.7, 2)      # doubted, but no proof
         else:
             f.confidence = round(min(1.0, f.confidence + 0.1), 2)
-        kept.append(f)
-    return kept, refuted, st
+    return findings, disputed, st
 
 
 def needs_fix(f):
@@ -1622,17 +1653,33 @@ def fence(code, lang=""):
     return f"{ticks}{lang}\\n{code}\\n{ticks}"
 
 
+def _finding_block(i, f, lang):
+    L = [f"## {i}. [{f.severity.upper()}] {f.cwe}: {safe_text(f.title)}",
+         f"`{os.path.basename(f.file)}:{f.line}` in `{f.function}` | confidence {f.confidence:.2f} | "
+         f"detected by: {_DETECTOR.get(f.detector, f.detector)}",
+         "", fence(f.evidence, lang), ""]
+    if f.disputed:
+        L += [f"**Critic:** {safe_text(f.disputed)}", ""]
+    L += [f"**Attack path:** {safe_text(f.attacker_path)}", "",
+          f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]
+    if f.fix:
+        L += ["**Suggested fix:**", "", fence(f.fix, lang), ""]
+    return L
+
+
 def render_markdown(findings, meta, title="zdscan security report"):
-    fs = sort_findings(findings)
-    counts = {s: sum(1 for f in fs if f.severity == s) for s in _SEV}
+    all_fs = sort_findings(findings)
+    fs = [f for f in all_fs if not f.disputed]
+    disputed = [f for f in all_fs if f.disputed]
+    counts = {s: sum(1 for f in all_fs if f.severity == s) for s in _SEV}
     L = [f"# {title}", "",
-         f"- **Findings:** {len(fs)} (critical {counts['critical']}, high {counts['high']}, "
-         f"medium {counts['medium']}, low {counts['low']})",
+         f"- **Findings:** {len(all_fs)} (critical {counts['critical']}, high {counts['high']}, "
+         f"medium {counts['medium']}, low {counts['low']})"
+         + (f", of which {len(disputed)} disputed by the critic (listed at the end)" if disputed else ""),
          f"- **Model:** `{meta.get('model')}` (agent: {meta.get('agent', '-')}) | units analyzed: "
          f"{meta.get('scanned')}/{meta.get('total')} (with LLM: {meta.get('llm_units', '-')}) | "
          f"time: {meta.get('seconds')} s | RAG: {meta.get('rag')}",
-         f"- Hallucinated findings dropped: {meta.get('dropped')} | refuted by critic: "
-         f"{len(meta.get('refuted') or [])} | invalid JSON answers: {meta.get('bad_json')} "
+         f"- Hallucinated findings dropped: {meta.get('dropped')} | invalid JSON answers: {meta.get('bad_json')} "
          f"| LLM errors: {meta.get('errors')}"]
     if meta.get("step_seconds"):
         L.append("- Time per agent step: " + ", ".join(f"{k} {v} s" for k, v in meta["step_seconds"].items()))
@@ -1643,23 +1690,17 @@ def render_markdown(findings, meta, title="zdscan security report"):
                   "(possible attempt to manipulate this scanner). It was treated as data and ignored:"]
         L += [f"> - `{safe_text(w)}`" for w in meta["warnings"][:10]]
     L.append("")
-    if not fs:
+    if not all_fs:
         L += ["No vulnerabilities were found in the analyzed code.", ""]
+    lang_of = meta.get("lang_of", {})
     for i, f in enumerate(fs, 1):
-        lang = meta.get("lang_of", {}).get(f.file, "")
-        L += [f"## {i}. [{f.severity.upper()}] {f.cwe}: {safe_text(f.title)}",
-              f"`{os.path.basename(f.file)}:{f.line}` in `{f.function}` | confidence {f.confidence:.2f} | "
-              f"detected by: {_DETECTOR.get(f.detector, f.detector)}",
-              "", fence(f.evidence, lang), "",
-              f"**Attack path:** {safe_text(f.attacker_path)}", "",
-              f"**Why it is exploitable:** {safe_text(f.explanation)}", ""]
-        if f.fix:
-            L += ["**Suggested fix:**", "", fence(f.fix, lang), ""]
-    if meta.get("refuted"):
-        L += ["---", "", "<details><summary>Candidate findings refuted by the critic step "
-              f"({len(meta['refuted'])})</summary>", ""]
-        L += [f"- {safe_text(r)}" for r in meta["refuted"][:30]]
-        L += ["", "</details>", ""]
+        L += _finding_block(i, f, lang_of.get(f.file, ""))
+    if disputed:
+        L += ["---", "", "# Disputed by the critic: review manually", "",
+              "The critic step pointed to a line that may already prevent these. They are kept because a "
+              "missed vulnerability is worse than a false alarm.", ""]
+        for i, f in enumerate(disputed, len(fs) + 1):
+            L += _finding_block(i, f, lang_of.get(f.file, ""))
     return "\\n".join(L)
 
 
@@ -1704,8 +1745,8 @@ def analyze_candidate(cand, client, store, model="", use_llm=True, mode="full"):
     mode "full": profile -> retrieve -> audit -> critic -> fix (agentic, 2-4 LLM calls per unit)
     mode "fast": retrieve -> audit (1 LLM call per unit)
     Deterministic rules always run and their findings are always kept.
-    info: llm_ok, error, dropped, bad_json, refuted, stats, steps {name: seconds}, warnings, profile."""
-    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "refuted": [], "stats": {},
+    info: llm_ok, error, dropped, bad_json, disputed, stats, steps {name: seconds}, warnings, profile."""
+    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "disputed": [], "stats": {},
             "steps": {}, "profile": None, "warnings": baseline.injection_warnings(cand)}
     static = baseline.scan(cand)
     llm_findings = []
@@ -1727,7 +1768,7 @@ def analyze_candidate(cand, client, store, model="", use_llm=True, mode="full"):
             llm_findings, info["dropped"], info["bad_json"] = parse_response(text, cand, model=model)
             if mode == "full" and llm_findings:
                 t = time.time()
-                llm_findings, info["refuted"], _ = agent.critic(client, cand, nonce, llm_findings)
+                llm_findings, info["disputed"], _ = agent.critic(client, cand, nonce, llm_findings)
                 info["steps"]["critic"] = round(time.time() - t, 1)
                 todo = [f for f in llm_findings if agent.needs_fix(f)]
                 if todo:
@@ -1768,7 +1809,7 @@ def scan(args, log=print):
     jl = open(os.path.join(args.out, "findings.jsonl"), "w", encoding="utf-8")
 
     agent_mode = getattr(args, "agent", "full")
-    findings, warnings, refuted, step_time = [], [], [], {}
+    findings, warnings, step_time = [], [], {}
     scanned = llm_units = errors = consec = dropped = bad_json = 0
     llm_disabled_reason = "disabled by --static-only" if args.static_only else ""
     try:
@@ -1780,7 +1821,6 @@ def scan(args, log=print):
                                          mode=agent_mode)
             scanned += 1
             warnings += info["warnings"]
-            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
             for k, v in info["steps"].items():
                 step_time[k] = round(step_time.get(k, 0) + v, 1)
             if use_llm:
@@ -1813,7 +1853,7 @@ def scan(args, log=print):
         meta = dict(model=args.model if client else "-", agent=agent_mode if client else "-",
                     scanned=scanned, llm_units=llm_units,
                     total=len(cands), errors=errors, dropped=dropped, bad_json=bad_json, rag=rag_info,
-                    llm_note=llm_disabled_reason, warnings=warnings, refuted=refuted, step_seconds=step_time,
+                    llm_note=llm_disabled_reason, warnings=warnings, step_seconds=step_time,
                     seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         report.write_json(findings, os.path.join(args.out, "findings.json"))
         report.write_markdown(findings, meta, os.path.join(args.out, "report.md"))
@@ -5609,7 +5649,8 @@ class Pipe:
                                 description="Ollama URL as seen from the Open WebUI container "
                                             "(default: Open WebUI's own OLLAMA_BASE_URL).")
         MODEL: str = Field(default="qwen2.5-coder:7b",
-                           description="Ollama model tag. Faster alternative: qwen2.5-coder:3b")
+                           description="Ollama model tag. Keep the 7B for real scans; "
+                                       "qwen2.5-coder:3b is faster but misses zero-day logic bugs.")
         USE_RAG: bool = Field(default=True, description="Add retrieved CWE/OWASP/CVE knowledge to each prompt.")
         AGENT_MODE: str = Field(default="full",
                                 description="full: profile -> retrieve -> audit -> critic -> fix; "
@@ -5677,7 +5718,7 @@ class Pipe:
             llm_note = f"cannot reach Ollama at {v.OLLAMA_URL} ({e}); check the OLLAMA_URL valve"
 
         mode = v.AGENT_MODE if v.AGENT_MODE in eng.pipeline.AGENT_MODES else "full"
-        findings, warnings, refuted, step_time = [], [], [], {}
+        findings, warnings, step_time = [], [], {}
         llm_units = errors = consec = dropped = bad_json = 0
         for i, cand in enumerate(cands, 1):
             use_llm = (not llm_note and llm_units < v.MAX_LLM_UNITS
@@ -5688,7 +5729,6 @@ class Pipe:
                                                v.MODEL, use_llm, mode)
             findings += fs
             warnings += info["warnings"]
-            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
             for k, sec in info["steps"].items():
                 step_time[k] = round(step_time.get(k, 0) + sec, 1)
             if use_llm:
@@ -5707,7 +5747,7 @@ class Pipe:
             llm_note += "; affected units were checked with deterministic rules only"
         findings = eng.pipeline.dedupe(findings)
         meta = dict(model=v.MODEL, agent=mode, scanned=len(cands), total=len(cands), llm_units=llm_units,
-                    errors=errors, dropped=dropped, bad_json=bad_json, refuted=refuted, step_seconds=step_time,
+                    errors=errors, dropped=dropped, bad_json=bad_json, step_seconds=step_time,
                     rag=f"{store.N} records" if store else "off", llm_note=llm_note, warnings=warnings,
                     seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         if llm_units < len(cands) and not llm_note:

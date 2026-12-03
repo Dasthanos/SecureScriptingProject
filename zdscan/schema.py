@@ -52,6 +52,7 @@ class Finding:
     model: str = ""
     fix: str = ""          # suggested secure fix (code or a precise change)
     detector: str = "llm"  # llm | static | llm+static
+    disputed: str = ""     # set by the critic step: why it thinks this may be a false positive
 
     def to_dict(self):
         return asdict(self)

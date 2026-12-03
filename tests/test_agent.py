@@ -73,8 +73,57 @@ class T(unittest.TestCase):
                                     "reason": "checked"}]}
         fs, info = analyze_candidate(self.cand, FakeClient({"PROFILE": PROFILE, "AUDIT": AUDIT, "CRITIC": real_guard}),
                                      None)
-        self.assertEqual(fs, [])                                      # quoted line exists: dropped
-        self.assertEqual(len(info["refuted"]), 1)
+        # quoted line exists: never deleted (a missed bug is worse than a false alarm), but disputed
+        self.assertEqual(len(fs), 1)
+        self.assertIn("line 2", fs[0].disputed)
+        self.assertEqual(fs[0].confidence, 0.3)                       # 0.6 * 0.5
+        self.assertEqual(len(info["disputed"]), 1)
+
+    def test_disputed_findings_listed_separately_in_report(self):
+        from zdscan.report import render_markdown
+        from zdscan.schema import Finding
+        a = Finding("a.py", "f", 2, "CWE-639", "high", "IDOR", "x = get(i)", "p", "e", 0.7)
+        b = Finding("a.py", "g", 9, "CWE-1284", "medium", "Negative amount", "y -= n", "p", "e", 0.3,
+                    disputed="line 8 may already prevent this: checked")
+        md = render_markdown([b, a], {})
+        self.assertLess(md.index("IDOR"), md.index("Disputed by the critic"))
+        self.assertLess(md.index("Disputed by the critic"), md.index("Negative amount"))
+        self.assertIn("**Critic:** line 8 may already prevent this", md)
+
+    def test_critic_disputes_finding_on_the_guard_itself(self):
+        # real 7B case: the ownership check itself was reported as the IDOR, and the critic quoted it as the guard
+        code = ('def get_invoice_safe(invoice_id):\n    inv = db.session.get(Invoice, invoice_id)\n'
+                '    if inv is None or inv.owner_id != session["uid"]:\n        abort(404)\n    return inv.to_json()\n')
+        cand = split_text(code, "s.py")[0]
+        audit = {"findings": [{"line": 3, "evidence": 'if inv is None or inv.owner_id != session["uid"]:',
+                               "cwe": "CWE-639", "severity": "medium", "title": "IDOR", "attacker_path": "p",
+                               "explanation": "e", "fix": "x" * 20, "confidence": 0.6}]}
+        critic = {"verdicts": [{"id": 1, "verdict": "false_positive",
+                                "guard_line": 'if inv is None or inv.owner_id != session["uid"]:', "reason": "owner"}]}
+        fs, info = analyze_candidate(cand, FakeClient({"PROFILE": PROFILE, "AUDIT": audit, "CRITIC": critic}), None)
+        self.assertEqual(len(fs), 1)
+        self.assertTrue(fs[0].disputed)
+        # a non-check line quoted as its own "guard" is not accepted as proof: not disputed
+        critic_same = {"verdicts": [{"id": 1, "verdict": "false_positive", "guard_line": "user.balance -= amount",
+                                     "reason": "r"}]}
+        fs, _ = analyze_candidate(self.cand, FakeClient({"PROFILE": PROFILE, "AUDIT": AUDIT, "CRITIC": critic_same,
+                                                         "FIX": {"fix": "x" * 20, "note": ""}}), None)
+        self.assertEqual((len(fs), fs[0].disputed), (1, ""))
+
+    def test_constant_assignment_is_not_a_finding(self):
+        # real 7B case: "insecure temporary file" reported on DATA_DIR=/srv/customers
+        cand = split_text("#!/bin/bash\nDATA_DIR=/srv/customers\nrm -rf $DATA_DIR/$1\n", "c.sh")[0]
+        audit = {"findings": [{"line": 2, "evidence": "DATA_DIR=/srv/customers", "cwe": "CWE-379",
+                               "severity": "medium", "title": "tmp", "attacker_path": "p", "explanation": "e",
+                               "fix": "x" * 20, "confidence": 0.6}]}
+        fs, info = analyze_candidate(cand, FakeClient({"AUDIT": audit}), None, mode="fast")
+        self.assertNotIn("CWE-379", [f.cwe for f in fs])
+        self.assertEqual(info["dropped"], 1)
+        secret = {"findings": [{"line": 2, "evidence": "DATA_DIR=/srv/customers", "cwe": "CWE-798",
+                                "severity": "high", "title": "t", "attacker_path": "p", "explanation": "e",
+                                "fix": "x" * 20, "confidence": 0.6}]}
+        fs, _ = analyze_candidate(cand, FakeClient({"AUDIT": secret}), None, mode="fast")
+        self.assertIn("CWE-798", [f.cwe for f in fs])
 
     def test_static_findings_bypass_critic(self):
         cand = split_text('import os\ndef f(h):\n    os.system("ping " + h)\n', "p.py")[0]
@@ -83,7 +132,7 @@ class T(unittest.TestCase):
                                "fix": "subprocess.run(['ping', h])", "confidence": 0.6}]}
         critic = {"verdicts": [{"id": 1, "verdict": "false_positive", "guard_line": "def f(h):", "reason": "r"}]}
         fs, info = analyze_candidate(cand, FakeClient({"PROFILE": PROFILE, "AUDIT": audit, "CRITIC": critic}), None)
-        self.assertEqual([(f.cwe, f.detector) for f in fs], [("CWE-78", "static")])
+        self.assertEqual([(f.cwe, f.detector, f.disputed) for f in fs], [("CWE-78", "llm+static", "")])
 
     def test_fast_mode_single_call(self):
         c = FakeClient({"AUDIT": AUDIT})

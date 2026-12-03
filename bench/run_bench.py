@@ -55,11 +55,11 @@ def run(bench, config, model, host, cpu, out_root, quiet=True):
 
 def table(rows, bench, model):
     L = [f"# Benchmark: {bench} (model `{model}`)", "",
-         "| Config | Found | Recall | Precision | CWE correct | Found with LLM | False alarms on safe | Time (s) |",
+         "| Config | Found | Recall | Precision | CWE correct | Found with LLM | False alarms on safe (not disputed) | Time (s) |",
          "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         L.append(f"| {r['config']} | {r['found']}/{r['vulnerable']} | {r['recall']:.2f} | {r['precision']:.2f} | "
-                 f"{r['cwe_correct']}/{r['found']} | {r['found_by_llm']} | {len(r['false_alarms_on_safe'])} | "
+                 f"{r['cwe_correct']}/{r['found']} | {r['found_by_llm']} | {len(r['false_alarms_on_safe'])} ({len(r['false_alarms_undisputed'])}) | "
                  f"{r['seconds']} |")
     L.append("")
     for r in rows:

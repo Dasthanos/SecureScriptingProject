@@ -35,8 +35,8 @@ def analyze_candidate(cand, client, store, model="", use_llm=True, mode="full"):
     mode "full": profile -> retrieve -> audit -> critic -> fix (agentic, 2-4 LLM calls per unit)
     mode "fast": retrieve -> audit (1 LLM call per unit)
     Deterministic rules always run and their findings are always kept.
-    info: llm_ok, error, dropped, bad_json, refuted, stats, steps {name: seconds}, warnings, profile."""
-    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "refuted": [], "stats": {},
+    info: llm_ok, error, dropped, bad_json, disputed, stats, steps {name: seconds}, warnings, profile."""
+    info = {"llm_ok": False, "error": None, "dropped": 0, "bad_json": False, "disputed": [], "stats": {},
             "steps": {}, "profile": None, "warnings": baseline.injection_warnings(cand)}
     static = baseline.scan(cand)
     llm_findings = []
@@ -58,7 +58,7 @@ def analyze_candidate(cand, client, store, model="", use_llm=True, mode="full"):
             llm_findings, info["dropped"], info["bad_json"] = parse_response(text, cand, model=model)
             if mode == "full" and llm_findings:
                 t = time.time()
-                llm_findings, info["refuted"], _ = agent.critic(client, cand, nonce, llm_findings)
+                llm_findings, info["disputed"], _ = agent.critic(client, cand, nonce, llm_findings)
                 info["steps"]["critic"] = round(time.time() - t, 1)
                 todo = [f for f in llm_findings if agent.needs_fix(f)]
                 if todo:
@@ -99,7 +99,7 @@ def scan(args, log=print):
     jl = open(os.path.join(args.out, "findings.jsonl"), "w", encoding="utf-8")
 
     agent_mode = getattr(args, "agent", "full")
-    findings, warnings, refuted, step_time = [], [], [], {}
+    findings, warnings, step_time = [], [], {}
     scanned = llm_units = errors = consec = dropped = bad_json = 0
     llm_disabled_reason = "disabled by --static-only" if args.static_only else ""
     try:
@@ -111,7 +111,6 @@ def scan(args, log=print):
                                          mode=agent_mode)
             scanned += 1
             warnings += info["warnings"]
-            refuted += [f"{os.path.basename(f.file)}:{f.line} {f.cwe} {f.title}" for f in info["refuted"]]
             for k, v in info["steps"].items():
                 step_time[k] = round(step_time.get(k, 0) + v, 1)
             if use_llm:
@@ -144,7 +143,7 @@ def scan(args, log=print):
         meta = dict(model=args.model if client else "-", agent=agent_mode if client else "-",
                     scanned=scanned, llm_units=llm_units,
                     total=len(cands), errors=errors, dropped=dropped, bad_json=bad_json, rag=rag_info,
-                    llm_note=llm_disabled_reason, warnings=warnings, refuted=refuted, step_seconds=step_time,
+                    llm_note=llm_disabled_reason, warnings=warnings, step_seconds=step_time,
                     seconds=round(time.time() - t0, 1), lang_of={c.file: c.lang for c in cands})
         report.write_json(findings, os.path.join(args.out, "findings.json"))
         report.write_markdown(findings, meta, os.path.join(args.out, "report.md"))
