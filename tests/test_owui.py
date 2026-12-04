@@ -106,6 +106,24 @@ class T(unittest.TestCase):
         self.assertIn("cannot reach Ollama", out)
         self.assertIn("CWE-78", out)
 
+    def test_default_ollama_url_ignores_placeholder(self):
+        # the official Open WebUI image sets OLLAMA_BASE_URL=/ollama (resolved by Open WebUI itself)
+        mod = load(self.path, "owui_built_e")
+        keys = ("OLLAMA_BASE_URL", "OLLAMA_BASE_URLS", "USE_OLLAMA_DOCKER")
+        old = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            os.environ.update(OLLAMA_BASE_URL="/ollama", USE_OLLAMA_DOCKER="false")
+            self.assertEqual(mod._default_ollama(), "http://host.docker.internal:11434")
+            os.environ["USE_OLLAMA_DOCKER"] = "true"
+            self.assertEqual(mod._default_ollama(), "http://localhost:11434")
+            os.environ["OLLAMA_BASE_URL"] = "http://ollama:11434/"
+            self.assertEqual(mod._default_ollama(), "http://ollama:11434")
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
     def test_task_calls_do_not_scan(self):
         mod = load(self.path, "owui_built_d")
         out, _ = self.run_pipe(self._pipe(mod), SAMPLE, __task__="title_generation")

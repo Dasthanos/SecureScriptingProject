@@ -101,10 +101,23 @@ def _kb_docs():
 
 
 def _default_ollama():
-    for var in ("OLLAMA_BASE_URL", "OLLAMA_BASE_URLS"):
+    # 1. The Ollama connection configured in Open WebUI itself (Admin Panel -> Settings -> Connections).
+    try:
+        from open_webui.config import OLLAMA_BASE_URLS
+        urls = getattr(OLLAMA_BASE_URLS, "value", OLLAMA_BASE_URLS)
+        for u in urls if isinstance(urls, list) else [urls]:
+            if str(u).startswith("http"):
+                return str(u).rstrip("/")
+    except Exception:  # noqa: BLE001  (not running inside Open WebUI, or another version)
+        pass
+    # 2. Environment. The official image sets OLLAMA_BASE_URL=/ollama, a placeholder that Open WebUI
+    #    resolves itself, so only full URLs are used here.
+    for var in ("OLLAMA_BASE_URLS", "OLLAMA_BASE_URL"):
         v = (os.environ.get(var) or "").split(";")[0].strip().rstrip("/")
-        if v:
+        if v.startswith("http"):
             return v
+    if (os.environ.get("USE_OLLAMA_DOCKER") or "").lower() == "true":
+        return "http://localhost:11434"
     return "http://host.docker.internal:11434"
 
 

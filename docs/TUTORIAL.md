@@ -98,9 +98,14 @@ if `curl` cannot connect.
 
 ```bash
 docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
+  -e OFFLINE_MODE=true \
   -v open-webui:/app/backend/data --name open-webui --restart always \
   ghcr.io/open-webui/open-webui:main
 ```
+
+`OFFLINE_MODE=true` stops Open WebUI from contacting Hugging Face and its update server at start-up (its
+embedding model is already inside the image). Without it, the first start tries to download model files and
+waits for the network. Tested with the image of 4 December 2026: healthy after about 30 s, no outside requests.
 
 Open http://localhost:3000 and sign in as admin. Under **Admin Panel → Settings → Connections**, the
 Ollama URL should be `http://host.docker.internal:11434`. If Ollama runs in another container, use its
@@ -119,7 +124,7 @@ service name, for example `http://ollama:11434`.
 
 | Valve | Default | Meaning |
 |---|---|---|
-| `OLLAMA_URL` | Open WebUI's `OLLAMA_BASE_URL` | Ollama as seen from inside the container |
+| `OLLAMA_URL` | the Ollama connection set in Open WebUI | Ollama as seen from inside the container (usually `http://host.docker.internal:11434`) |
 | `MODEL` | `qwen2.5-coder:7b` | any Ollama model tag; keep the 7B for real scans (the 3B misses zero-day logic bugs) |
 | `USE_RAG` | on | add retrieved knowledge to every prompt |
 | `AGENT_MODE` | `full` | `full`: profile → retrieve → audit → critic → fix; `fast`: one model call per unit |
@@ -333,24 +338,31 @@ def get_invoice(invoice_id):
 
 A status line shows the progress (`[1/1] Analyzing snippet_1.py:get_invoice ...`). The answer is a report
 in the same format as `report.md` from section 5.3 (the Function runs the same engine). This is the real
-`get_invoice` finding from the run in 5.3 (wording varies between runs):
+answer from Open WebUI (image of 4 December 2026, `qwen2.5-coder:7b`, CPU only, 99 seconds; wording varies
+between runs):
 
-> ## 5. [HIGH] CWE-639: IDOR (Insecure Direct Object Reference)
-> `invoice_service.py:10` in `get_invoice` | confidence 0.70 | detected by: LLM
+> # zdscan security review
+>
+> - **Findings:** 1 (critical 0, high 1, medium 0, low 0)
+> - **Model:** `qwen2.5-coder:7b` (agent: full) | units analyzed: 1/1 (with LLM: 1) | time: 98.8 s | RAG: 1660 records
+> - Hallucinated findings dropped: 0 | invalid JSON answers: 0 | LLM errors: 0
+> - Time per agent step: profile 38.6 s, audit 42.2 s, critic 17.8 s
+>
+> ## 1. [HIGH] CWE-639: IDOR (Insecure Direct Object Reference)
+> `snippet_1.py:2` in `get_invoice` | confidence 0.70 | detected by: LLM
 > ```python
 > inv = db.session.get(Invoice, invoice_id)
 > ```
-> **Attack path:** The attacker can provide any `invoice_id` they choose, which is then used to fetch an
-> invoice from the database.
+> **Attack path:** The attacker can provide any `invoice_id` through the function argument.
 >
-> **Why it is exploitable:** The code does not check if the fetched invoice belongs to the current user. An
-> attacker can provide a `invoice_id` that corresponds to another user's invoice, allowing them to access
-> sensitive data.
+> **Why it is exploitable:** The code fetches an invoice based on the `invoice_id` without checking if the
+> invoice belongs to the current user. This allows an attacker to access any invoice they know the ID of,
+> potentially leading to unauthorized access to sensitive data.
 >
 > **Suggested fix:**
 > ```python
-> Add an authorization check to ensure the fetched invoice belongs to the current user. For example:
-> if inv.user_id != current_user.id:
+> Add an authorization check to ensure the invoice belongs to the current user before returning it. For example:
+> if inv.customer_id != current_user.id:
 >     abort(403)
 > ```
 
