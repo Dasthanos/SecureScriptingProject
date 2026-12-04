@@ -11,8 +11,8 @@ Configurations:
   full-rag     agent: profile -> retrieve -> audit -> critic -> fix
 
 Writes out_bench/<bench>/<config>/ (report.md, findings.json) and out_bench/<bench>/summary.md.
-The comparison "fast-norag vs fast-rag vs full-rag" is the evidence that the RAG + agent design,
-not model size, produces the detections.
+The comparison "fast-norag vs fast-rag vs full-rag" shows what retrieval and the agent steps add on top
+of the same model (CWE accuracy, false alarms the critic disputes).
 """
 import argparse
 import json

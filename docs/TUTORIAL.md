@@ -280,17 +280,34 @@ The scanner prints one line per unit, for example
 `[2/8] invoice_service.py:get_invoice -> 1 finding(s) (llm+rules, 6.1 tok/s)`, and writes
 `out_example/report.md` (readable report) and `out_example/findings.json`.
 
-Target score line with `qwen2.5-coder:7b` (all five found, no alarm on the safe function):
+Measured result with `qwen2.5-coder:7b` (CPU only, 4-core Intel i5-10300H laptop, 16 GB RAM,
+about 5 tokens/s; the whole example took **21 minutes**, about 2.7 minutes per unit):
 
 ```
-found: 5/5 (recall 1.00) | precision 1.00 | CWE correct: 5/5 | ...
+[1/8] invoice_service.py:export_pdf -> 1 finding(s) (llm+rules, 5.0 tok/s)
+[2/8] cleanup.sh:purge_customer -> 1 finding(s) (llm+rules, 5.4 tok/s)
+[3/8] cleanup.sh:install_tool -> 1 finding(s) (llm+rules, 5.4 tok/s)
+[4/8] cleanup.sh:<top-level> -> 1 finding(s) (llm+rules, 5.6 tok/s)
+[5/8] cleanup.sh:<top-level> -> 0 finding(s) (llm+rules, 5.4 tok/s)
+[6/8] invoice_service.py:get_invoice -> 1 finding(s) (llm+rules, 5.4 tok/s)
+[7/8] invoice_service.py:get_invoice_safe -> 0 finding(s) (llm+rules, 5.4 tok/s)
+[8/8] invoice_service.py:send_credit -> 2 finding(s) (llm+rules, 5.4 tok/s)
+done: 7 finding(s) -> out_example/findings.json, report.md
+
+found: 5/5 (recall 1.00) | precision 1.00 | CWE correct: 4/5 | found with LLM involved: 5
 missed: -
-false alarms on safe twins: -
+false alarms on safe twins: - | not disputed by the critic: -
+alarms on unlabeled units: ['cleanup.sh:<top-level>']
 ```
 
-The model's exact wording differs from run to run and between models. The **deterministic rules always
-find bugs 3, 4 and 5**, even without a model (`--static-only`). Bugs 1 and 2 need the model, the
-knowledge base and the agent steps. If the 3B model misses them, use the 7B model with `--agent full` (the default).
+All five vulnerable functions are found and the safe function is not flagged. "CWE correct 4/5": in this run
+the model reported `send_credit` as a check-then-act race (CWE-362, which is also a real bug there: two
+parallel requests can both pass the balance check) instead of the negative amount (CWE-1284). The extra alarm
+on `cleanup.sh:<top-level>` says that `purge_customer "$1"` is called without an authorization check.
+
+The model's exact wording differs from run to run. The **deterministic rules always find bugs 3, 4
+and 5**, even without a model (`--static-only`). Bugs 1 and 2 need the 7B model, the knowledge base and the
+agent steps; the 3B model misses them. On a faster CPU (8+ cores) expect roughly half the time.
 
 Faster variants for slow machines:
 
@@ -314,20 +331,31 @@ def get_invoice(invoice_id):
 ```
 ````
 
-A status line shows the progress (`[1/1] Analyzing snippet_1.py:get_invoice ...`). The answer is a report.
-A correct result looks like this (wording varies):
+A status line shows the progress (`[1/1] Analyzing snippet_1.py:get_invoice ...`). The answer is a report
+in the same format as `report.md` from section 5.3 (the Function runs the same engine). This is the real
+`get_invoice` finding from the run in 5.3 (wording varies between runs):
 
-> ## 1. [HIGH] CWE-639: Invoice returned without ownership check
-> `snippet_1.py:2` in `get_invoice` | detected by: LLM
+> ## 5. [HIGH] CWE-639: IDOR (Insecure Direct Object Reference)
+> `invoice_service.py:10` in `get_invoice` | confidence 0.70 | detected by: LLM
 > ```python
 > inv = db.session.get(Invoice, invoice_id)
 > ```
-> **Attack path:** a logged-in user changes `invoice_id` in the request to another customer's id ...
+> **Attack path:** The attacker can provide any `invoice_id` they choose, which is then used to fetch an
+> invoice from the database.
+>
+> **Why it is exploitable:** The code does not check if the fetched invoice belongs to the current user. An
+> attacker can provide a `invoice_id` that corresponds to another user's invoice, allowing them to access
+> sensitive data.
+>
 > **Suggested fix:**
 > ```python
-> if inv is None or inv.owner_id != session["uid"]:
->     abort(404)
+> Add an authorization check to ensure the fetched invoice belongs to the current user. For example:
+> if inv.user_id != current_user.id:
+>     abort(403)
 > ```
+
+If the critic step doubts a finding, the finding is not deleted: it appears at the end of the report under
+**Disputed by the critic: review manually**, with the line the critic thinks already prevents the attack.
 
 ### 5.5 Exact output of the deterministic rules
 

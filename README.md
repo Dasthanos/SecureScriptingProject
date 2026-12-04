@@ -10,8 +10,9 @@
 
 zdscan inspects code and scripts, detects security vulnerabilities (including **zero-day bugs that match
 no known signature**), explains the risk and suggests a secure fix. It runs **100 % offline on CPU** with a
-small local model in **Ollama** and plugs into **Open WebUI**. Detection quality comes from the
-**knowledge base and the agent workflow**, not from model size.
+small local model in **Ollama** and plugs into **Open WebUI**. A 7B model with a security checklist finds
+the bugs; the **knowledge base** makes the diagnosis (CWE, fix) right and the **agent workflow** separates
+likely real findings from doubtful ones (see [Evaluation](#evaluation)).
 
 | | |
 |---|---|
@@ -109,7 +110,33 @@ python bench/run_bench.py --cpu                    # zero-day benchmark, 4 confi
 python bench/run_bench.py --bench textbook --cpu   # classic textbook cases
 ```
 
-[RESULTS: paste the table from out_bench/zeroday/summary.md here after running on the final machine.]
+Measured on 4 December 2026 with `qwen2.5-coder:7b`, CPU only (4-core Intel i5-10300H laptop, 16 GB RAM).
+The zero-day benchmark has 23 vulnerable functions and 19 safe twins (same code with the bug fixed) in 8 languages:
+
+| Config | Found | Recall | Precision | CWE correct | Found with LLM | False alarms on safe (not disputed) | Time (s) |
+|---|---|---|---|---|---|---|---|
+| static | 1/23 | 0.04 | 1.00 | 1/1 | 0 | 0 (0) | 0.0 |
+| fast-norag | 19/23 | 0.83 | 0.59 | 10/19 | 18 | 13 (13) | 2791.0 |
+| fast-rag | 18/23 | 0.78 | 0.64 | 16/18 | 17 | 10 (10) | 3908.3 |
+| full-rag | 19/23 | 0.83 | 0.54 | 18/19 | 19 | 16 (6) | 7351.9 |
+
+`static` = rules only; `fast-norag` = one model call per function, no knowledge base; `fast-rag` = one call
+with retrieval; `full-rag` = the full agent (default). "False alarms on safe" counts safe twins that got any
+finding; the number in brackets counts those the critic did not mark as disputed.
+
+What the numbers show:
+- The fixed rules find almost none of these bugs (1/23): they are logic, access-control, crypto and memory
+  bugs with no dangerous function. The model with the 8-question checklist finds 19/23 (83 %).
+- The knowledge base mainly makes the diagnosis right: the correct CWE goes from 10/19 without RAG to
+  16/18 with RAG and 18/19 with the full agent.
+- The critic step cuts the undisputed false alarms on safe twins from 13 to 6; the other 10 are still shown,
+  in a separate "review manually" section. A 7B model still over-reports on fixed code, so the report is a
+  triage list for a reviewer, not a verdict.
+- The full agent missed `copy_label` (C off-by-one), `load_entries` (C size overflow), `is_support_agent`
+  (role from a cookie) and `verify_webhook`; each of these was found by at least one other configuration.
+
+Tutorial example (`examples/`, section 5 of the tutorial): 5/5 found, precision 1.00, no alarm on the safe
+function, 21 minutes for 8 units.
 
 ## Development
 
