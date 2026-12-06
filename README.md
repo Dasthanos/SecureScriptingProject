@@ -138,6 +138,45 @@ What the numbers show:
 Tutorial example (`examples/`, section 5 of the tutorial): 5/5 found, precision 1.00, no alarm on the safe
 function, 21 minutes for 8 units.
 
+### Second machine: Apple M3 with `qwen2.5-coder:3b` (Dastan Talantbekov)
+
+Measured on 6 December 2026 on a MacBook Air with an **Apple M3** (8-core CPU: 4 performance + 4 efficiency),
+**16 GB** unified memory and macOS 15.6. Inference ran on the M3 GPU (Metal) with Ollama 0.40.14.
+Model: **`qwen2.5-coder:3b`** (3.1B parameters, Q4_K_M), the only model used. Same code and commands as above,
+without `--cpu`:
+
+```bash
+python3 -m unittest discover -s tests                                   # 51 tests: OK
+python3 bench/run_bench.py --model qwen2.5-coder:3b                     # zero-day benchmark
+python3 bench/run_bench.py --bench textbook --model qwen2.5-coder:3b    # textbook cases
+```
+
+Zero-day benchmark (23 vulnerable functions, 19 safe twins):
+
+| Config | Found | Recall | Precision | CWE correct | Found with LLM | False alarms on safe (not disputed) | Time (s) |
+|---|---|---|---|---|---|---|---|
+| static | 1/23 | 0.04 | 1.00 | 1/1 | 0 | 0 (0) | 0.0 |
+| fast-norag | 1/23 | 0.04 | 1.00 | 1/1 | 0 | 0 (0) | 124.0 |
+| fast-rag | 1/23 | 0.04 | 1.00 | 1/1 | 0 | 0 (0) | 235.5 |
+| full-rag | 1/23 | 0.04 | 0.50 | 1/1 | 0 | 1 (1) | 628.3 |
+
+Textbook cases (8 vulnerable, 4 safe):
+
+| Config | Found | Recall | Precision | CWE correct | Found with LLM | False alarms on safe (not disputed) | Time (s) |
+|---|---|---|---|---|---|---|---|
+| static | 6/8 | 0.75 | 1.00 | 6/6 | 0 | 0 (0) | 0.0 |
+| fast-norag | 6/8 | 0.75 | 1.00 | 6/6 | 0 | 0 (0) | 35.2 |
+| fast-rag | 6/8 | 0.75 | 1.00 | 6/6 | 0 | 0 (0) | 63.9 |
+| full-rag | 6/8 | 0.75 | 1.00 | 6/6 | 1 | 0 (0) | 137.0 |
+
+What this shows:
+- The pipeline runs end to end on Apple Silicon with no changes. On the M3 GPU it is fast: the full agent
+  needs about 10 minutes for the zero-day benchmark, against about 2 hours on the 4-core CPU with 7B.
+- The 3B model is **not enough** for this prompt. For almost every unit it answered `{"findings":[]}`
+  (about 6 output tokens, no errors and no broken JSON), so nearly everything that was found comes from the
+  deterministic rules. This confirms the choice of `qwen2.5-coder:7b` as the default model. On a machine like
+  this one, 7B is the model to use.
+
 ## Development
 
 ```bash
